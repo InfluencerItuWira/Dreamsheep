@@ -1,0 +1,43 @@
+services:
+  mqtt:
+    image: eclipse-mosquitto:2
+    networks:
+      - bridge-net
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./ops/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -t '$$SYS/broker/uptime' -C 1 -W 3 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+  supabase:
+    image: postgrest/postgrest:v12.2.3
+    profiles: ["optional"]
+    environment:
+      PGRST_DB_URI: ${SUPABASE_DB_URI}
+      PGRST_DB_SCHEMA: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET}
+  bridge-worker:
+    build: .
+    depends_on:
+      mqtt:
+        condition: service_healthy
+    networks:
+      - bridge-net
+    env_file: .env.local
+    environment:
+      MQTT_URL: mqtt://bridge-worker-mqtt-1:1883
+      SPOOL_FILE: /app/data/bridge-spool.json
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - bridge-data:/app/data
+
+volumes:
+  bridge-data:
+
+networks:
+  bridge-net:

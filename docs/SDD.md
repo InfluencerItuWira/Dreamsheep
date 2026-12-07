@@ -1,0 +1,124 @@
+# SDD DREAMSHEEP — Rancangan Arsitektur Sistem IoT & Aplikasi
+
+> **Dokumen status:** Rancangan Produksi v1.1, 4 Desember 2026.
+
+## 1. Arsitektur Sistem
+
+```text
+ESP32 Node → ESP-NOW → ESP32 Master → MQTT/TLS → Mosquitto (Oracle VM)
+→ Bridge Worker → Supabase → PWA (Vercel)
+```
+
+Supabase adalah *single source of truth* untuk aplikasi web dan pencatatan histori, sedangkan otomasi keselamatan kandang berjalan sepenuhnya secara lokal pada ESP32 Master.
+
+## 2. Batas Tanggung Jawab
+
+- **ESP32 Node:** baca SHT31, validasi dasar, sequence, kirim data ke Master melalui ESP-NOW.
+- **ESP32 Master:** agregasi Node, hitung THI, baca sensor amonia (`SEN0567`), otomasi kipas/pompa, interlock, emergency-stop, fallback threshold, penyimpanan NVS/LittleFS, MQTT over TLS.
+- **Mosquitto:** broker MQTT TLS, ACL per device, persistence, LWT, antrean pendek.
+- **Bridge Worker:** validasi, deduplikasi, persistence Supabase, command lifecycle, ACK, offline detection, alert, WhatsApp retry via WAHA, OTA orchestration, audit, health endpoint.
+- **Supabase:** Auth, PostgreSQL, RLS, Realtime, Storage (`firmware-bins` & `avatars`), telemetry, command, audit.
+- **PWA:** visualisasi real-time, histori, notifikasi, profil, dan panel Admin; tidak terhubung langsung ke MQTT dan tidak menjalankan otomasi keselamatan.
+
+Keselamatan dan otomasi tidak bergantung pada Worker, Supabase, Vercel, atau konektivitas internet.
+
+## 3. Kontrak MQTT Produksi
+
+Topic:
+
+```text
+dreamsheep/{device_id}/telemetry
+dreamsheep/{device_id}/status
+dreamsheep/{device_id}/actuator
+dreamsheep/{device_id}/event
+dreamsheep/{device_id}/cmd/fan
+dreamsheep/{device_id}/cmd/config
+dreamsheep/{device_id}/cmd/ota
+dreamsheep/{device_id}/ack
+```
+
+Semua payload JSON memakai envelope:
+
+```json
+{
+  "schema_version": 1,
+  "message_id": "uuid",
+  "device_id": "master-01",
+  "timestamp": "2026-12-04T00:00:00Z",
+  "type": "telemetry",
+  "payload": {}
+}
+```
+
+MQTT TLS port `8883`, kredensial unik, ACL per device, QoS 1. Command tidak *retained*; status/LWT boleh *retained*. LWT mengirim `OFFLINE`. Worker menetapkan koneksi `ONLINE` setelah status dan telemetry valid diterima; setelah 120 detik tanpa telemetry valid status menjadi `STALE`, lalu `OFFLINE` setelah 300 detik.
+
+## 4. Alur Data & Pemulihan (*Recovery*)
+
+Telemetry: `Master → MQTT → Worker → validasi/deduplikasi → Supabase → Realtime → PWA`.
+
+Command: `PWA → Supabase PENDING → Worker Realtime/recovery poll → MQTT → Master → ACK/status → Worker → Supabase → PWA`.
+
+- Command TTL 30 detik, ACK timeout 10 detik, retry 2 kali, satu command aktif per device/aksi.
+- `command_id` UUID tetap sama untuk retry; Master menyimpan ring buffer 128 ID pada NVS/LittleFS.
+- Worker menyimpan command state durable di SQLite. Restart memulihkan `UNKNOWN` tanpa langsung resend; telemetry setelah `sent_at` dapat menyelesaikan `APPLIED`.
+- Supabase outage: telemetry masuk SQLite durable spool maksimum 7 hari atau 100.000 record/device; replay bersifat idempoten. Identik → `SYNCED_DUPLICATE`; payload berbeda → `CONFLICT` dan dipertahankan.
+- Mosquitto queue maksimum 15 menit atau 1.000 pesan/device. Master LittleFS menampung 2.880 telemetry (~24 jam pada interval 30 detik).
+
+## 5. Konfigurasi & Rekonsiliasi
+
+Master adalah sumber kebenaran otomasi lokal. Threshold aktif disimpan di NVS. Konfigurasi mempunyai `config_version` monotonik; validasi atomik dilakukan di PWA, Worker, dan firmware. Device memakai fallback hingga konfigurasi Admin di-ACK dan telemetry versi cocok.
+
+Rekonsiliasi otomatis:
+
+- Device lebih baru → Supabase mengikuti device;
+- Supabase lebih baru → Worker mengirim konfigurasi valid ke device;
+- Versi sama isi berbeda → device menjadi sumber kebenaran;
+- Gagal retry → device tetap beroperasi, status `SYNC_NEEDED`, satu aksi Admin `Periksa sinkronisasi`.
+
+## 6. State Machine Inti
+
+```text
+Device connection: CONNECTING → ONLINE → STALE → OFFLINE
+Device readiness: PROVISIONING → READY → UPDATING
+Command: PENDING → SENT → ACKNOWLEDGED → APPLIED
+Command terminal: FAILED | EXPIRED | CANCELLED
+Command recovery: UNKNOWN → APPLIED | FAILED | EXPIRED
+```
+
+Prioritas aktuator:
+
+```text
+EMERGENCY_STOP → FAULT → INTERLOCK → THI AUTO → state terakhir
+```
+
+- THI normal `≤70`, waspada `>70 dan <80`, kritis `≥80`.
+- THI dihitung Master per Node; dua Node valid dirata-ratakan, satu valid `PARTIAL`, nol valid `FAULT` dengan kipas safe-state ON.
+- Otomasi histeresis kipas: aktif (`ON`) saat `THI ≥ thi_fan_on`, mati (`OFF`) saat `THI ≤ thi_fan_off`, mempertahankan state di antara keduanya. Pompa hanya boleh aktif saat kipas ON (`NH₃ ≥ ammonia_pump_on`), spray 15 detik, cooldown 900 detik.
+- Emergency input fail-safe debounce 100 ms; boot saat emergency aktif tetap `EMERGENCY_STOP`; reset oleh Admin setelah self-check.
+- GPIO hanya merepresentasikan `logical_output_state`, bukan feedback fisik relay/aktuator.
+
+## 7. UI & Model Operasional
+
+- Bottom nav Peternak: `Dashboard | Monitoring | Histori | Notifikasi | Profil`.
+- Bottom nav Admin: `Dashboard | Monitoring | Histori | Notifikasi | Pengaturan`.
+- Pengaturan Admin: `Threshold | Device | Firmware | User | WhatsApp | Audit | Sistem`.
+
+Prinsip *exception-first*: sistem menjalankan retry, deduplikasi, recovery, expiry, dan rekonsiliasi rutin otomatis. Admin hanya menangani provisioning, threshold, user/assignment, pemicuan OTA, reset emergency, pemeriksaan fisik, dan pengecualian yang gagal otomatis.
+
+## 8. OTA Firmware Update
+
+Admin memilih satu Master `ONLINE`, `READY`, sehat, tanpa command aktif. File `.bin` di private Supabase Storage (`firmware-bins`) divalidasi metadata dan SHA-256; Worker membuat signed URL dan mengirim command MQTT. Master memakai dual partition, verifikasi hash, rollback saat boot gagal, serta mempertahankan threshold valid terakhir. Status `UPDATING` menyembunyikan aksi admin yang bertabrakan sementara firmware lama tetap menjalankan otomasi hingga reboot.
+
+## 9. Keamanan & Retensi Data
+
+Supabase RLS membatasi akses berdasarkan role (`admin`/`farmer`) dan assignment device; service role hanya digunakan oleh Bridge Worker. MQTT TLS/ACL dan kredensial unik per device wajib diterapkan. Audit append-only menyimpan actor/action/target/result/time/device tanpa kredensial/secret. Telemetry raw disimpan 90 hari dengan agregat harian jangka panjang; audit, command, dan notifikasi disimpan minimal 1 tahun.
+
+## 10. Kriteria Penerimaan Desain
+
+- Otomasi lokal tetap berjalan saat internet, Worker, Supabase, atau deployment PWA gagal.
+- Pompa tidak pernah aktif saat kipas OFF.
+- Duplicate `message_id` dan `command_id` tidak menghasilkan eksekusi atau penyimpanan ganda.
+- Device tidak berstatus `READY` sebelum ACK konfigurasi dan telemetry `config_version` cocok.
+- Retry, replay, expiry, dan rekonsiliasi berjalan tanpa intervensi Admin rutin.
+- PWA tidak menerima akses MQTT langsung dan tidak dapat melewati RLS, assignment, interlock, fault, atau emergency-stop.
+- OTA gagal hash atau gagal boot selalu mempertahankan firmware kerja sebelumnya.

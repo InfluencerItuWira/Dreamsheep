@@ -1,0 +1,144 @@
+import { readFileSync } from "node:fs";
+import { createWorker } from "./worker.mjs";
+import { createSupabaseBridgeApi, createSupabasePersistence } from "./supabase.mjs";
+import { createWahaNotifier, evaluateTelemetryConditions, formatCommandFailedAlert } from "./alerts.mjs";
+import { startHealthServer } from "./health.mjs";
+
+const env = Object.fromEntries(process.argv.slice(2).filter((value) => value.includes("=")).map((value) => value.split(/=(.*)/s, 2)));
+const config = { ...process.env, ...env };
+
+const bridgeApi = createSupabaseBridgeApi({ url: config.SUPABASE_URL, serviceRoleKey: config.SUPABASE_SERVICE_ROLE_KEY });
+const waha = createWahaNotifier({
+  wahaUrl: config.WAHA_URL || "",
+  apiKey: config.WAHA_API_KEY || "",
+  session: config.WAHA_SESSION || "default",
+});
+
+async function handleTelemetryPersisted(message) {
+  await bridgeApi.updateDeviceSeen(message.device_id, message.timestamp);
+  const thresholds = await bridgeApi.getThresholds();
+  const cooldownMin = Number(thresholds.alert_cooldown_min ?? 15);
+  const conditions = evaluateTelemetryConditions(message, thresholds);
+  for (const cond of conditions) {
+    const result = await bridgeApi.syncAlertCondition({
+      deviceId: message.device_id,
+      alertType: cond.alertType,
+      category: cond.category,
+      active: cond.active,
+      severity: cond.severity,
+      title: cond.title,
+      message: cond.message,
+      cooldownMin,
+      nowIso: message.timestamp,
+    });
+    if (result.action === "OPENED") {
+      const delivery = await waha.notify(result.waRecipients, cond.waText || result.body);
+      console.log(`WAHA alert: type=${cond.alertType} action=OPENED category=${result.category} sent=${delivery.sent} failed=${delivery.failed}`);
+    } else if (result.action === "RECOVERED" && cond.recoveryWaText) {
+      const delivery = await waha.notify(result.waRecipients, cond.recoveryWaText);
+      console.log(`WAHA alert: type=${cond.alertType} action=RECOVERED category=${result.category} sent=${delivery.sent} failed=${delivery.failed}`);
+    }
+  }
+}
+
+async function handleCommandUpdate(command, previous) {
+  const patch = { status: command.status };
+  if (command.sent_at) patch.sent_at = new Date(command.sent_at).toISOString();
+  if (command.status === "APPLIED") patch.applied_at = new Date(command.applied_at || Date.now()).toISOString();
+  await bridgeApi.updateCommandRow(command.command_id, patch);
+
+  const wasActive = previous && ["PENDING", "SENT", "ACKNOWLEDGED"].includes(previous.status);
+  if (command.status === "FAILED" || (command.status === "EXPIRED" && wasActive && previous.status === "SENT")) {
+    const formatted = formatCommandFailedAlert(command);
+    const result = await bridgeApi.syncAlertCondition({
+      deviceId: command.device_id,
+      alertType: "COMMAND_FAILED",
+      category: "system",
+      active: true,
+      severity: "WARNING",
+      title: formatted.title,
+      message: formatted.message,
+      bypassCooldown: true,
+    });
+    if (result.action === "OPENED") {
+      const delivery = await waha.notify(result.waRecipients, formatted.waText);
+      console.log(`WAHA alert: type=COMMAND_FAILED action=OPENED category=${result.category} sent=${delivery.sent} failed=${delivery.failed}`);
+    }
+  }
+}
+
+const worker = createWorker({
+  brokerUrl: config.MQTT_URL || "mqtt://127.0.0.1:1883",
+  mqttOptions: {
+    username: config.MQTT_USERNAME,
+    password: config.MQTT_PASSWORD,
+    ...(config.MQTT_CA_FILE ? { ca: readFileSync(config.MQTT_CA_FILE) } : {}),
+    rejectUnauthorized: config.MQTT_TLS_VERIFY !== "false",
+  },
+  spoolFile: config.SPOOL_FILE || "./data/bridge-spool.json",
+  persist: createSupabasePersistence({ url: config.SUPABASE_URL, serviceRoleKey: config.SUPABASE_SERVICE_ROLE_KEY }),
+  onTelemetryPersisted: handleTelemetryPersisted,
+  onCommandUpdate: handleCommandUpdate,
+});
+
+const health = startHealthServer({
+  port: Number(config.HEALTH_PORT || 8080),
+  host: config.HEALTH_HOST || "0.0.0.0",
+  getStatus: () => ({ ok: true, service: "bridge-worker", pending: worker.pendingCount?.() ?? 0 }),
+  commandToken: config.HEALTH_COMMAND_TOKEN,
+  getCommand: async (id) => worker.commandStatus(id) || await bridgeApi.getCommandRow(id),
+});
+
+await worker.start();
+await worker.replay();
+
+let polling = false;
+async function pollCommands() {
+  if (polling) return;
+  polling = true;
+  try {
+    await worker.tickCommands();
+    await bridgeApi.expireStaleCommands();
+    const pendingRows = await bridgeApi.fetchPendingCommands();
+    for (const row of pendingRows) {
+      if (worker.commandStatus(row.id)) continue;
+      const normalizedPayload = row.actuator === "fan"
+        ? { ...row.payload, state: typeof row.payload?.state === "boolean" ? row.payload.state : Boolean(row.payload?.turn_on) }
+        : (row.payload || {});
+      worker.registerCommand({
+        command_id: row.id,
+        device_id: row.device_id,
+        actuator: row.actuator,
+        payload: normalizedPayload,
+        status: row.status,
+        created_at: Date.parse(row.created_at),
+        expires_at: Date.parse(row.expires_at),
+      });
+      await worker.sendCommand(row.id);
+    }
+  } catch (err) {
+    console.error(`Command poll error: ${err.message}`);
+  } finally {
+    polling = false;
+  }
+}
+
+await pollCommands();
+const pollTimer = setInterval(pollCommands, 2000);
+pollTimer.unref?.();
+
+console.log("DreamSheep Bridge Worker aktif");
+
+let stopping = false;
+async function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`Shutdown: ${signal}`);
+  clearInterval(pollTimer);
+  waha.close();
+  health.close();
+  await worker.close();
+  process.exit(0);
+}
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+process.once("SIGINT", () => shutdown("SIGINT"));

@@ -1,0 +1,48 @@
+/* ==========================================================================
+   DREAMSHEEP Design System Tokens (Sliced from Design System & Mobile UI)
+   ========================================================================== */
+
+:root {
+  /* Brand Palette */
+  --ds-brand-brown: #9e6d3f;
+  --ds-brand-brown-dark: #8b5e3a;
+  --ds-brand-brown-light: #b68959;
+  --ds-brand-navy: #23436b;
+  --ds-brand-navy-deep: #0f233d;
+  --ds-brand-blue: #2563eb;
+  --ds-brand-blue-soft: #eef4fc;
+
+  /* Surfaces & Neutrals */
+  --ds-bg-canvas: #f2f5f7;
+  --ds-bg-surface: #ffffff;
+  --ds-bg-muted: #f7f9fb;
+  --ds-border-subtle: #e5ebf1;
+  --ds-text-primary: #101d2e;
+  --ds-text-secondary: #5e6d7e;
+  --ds-text-muted: #8b99a8;
+
+  /* Semantic & Sensor Accents */
+  --ds-sensor-temp: #c05621;
+  --ds-sensor-temp-bg: #fff3eb;
+  --ds-sensor-humidity: #2563eb;
+  --ds-sensor-humidity-bg: #edf5ff;
+  --ds-sensor-ammonia: #16a34a;
+  --ds-sensor-ammonia-bg: #ecfdf3;
+  --ds-sensor-thi: #ca8a04;
+  --ds-sensor-thi-bg: #fef9e7;
+
+  /* Status Colors */
+  --ds-status-ok-text: #15803d;
+  --ds-status-ok-bg: #e7f8ef;
+  --ds-status-warn-text: #b45309;
+  --ds-status-warn-bg: #fef3c7;
+  --ds-status-crit-text: #b91c1c;
+  --ds-status-crit-bg: #fee2e2;
+
+  /* Radii & Elevation */
+  --ds-radius-card: 1.25rem;
+  --ds-radius-hero: 1.5rem;
+  --ds-radius-pill: 9999px;
+  --ds-shadow-card: 0 2px 12px rgba(15, 35, 61, 0.04);
+  --ds-shadow-nav: 0 8px 28px rgba(15, 35, 61, 0.1);
+}

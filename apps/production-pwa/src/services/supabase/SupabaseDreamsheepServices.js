@@ -1,0 +1,147 @@
+import { supabase } from "./client";
+import { compressAvatarFile } from "../../utils/avatarImage";
+
+function requireClient() {
+  if (!supabase) throw new Error("Supabase belum dikonfigurasi. Isi VITE_SUPABASE_URL dan VITE_SUPABASE_PUBLISHABLE_KEY.");
+  return supabase;
+}
+
+function profile(row) {
+  return row && {
+    id: row.id,
+    username: row.username,
+    fullName: row.full_name,
+    email: row.email || "",
+    role: row.role === "admin" ? "admin" : "peternak",
+    farmName: row.farm_name || "DREAMSHEEP",
+    whatsappNumber: row.whatsapp_number || "",
+    receiveWaAlerts: Boolean(row.receive_wa_alerts),
+    isActive: row.is_active !== false,
+    avatarUrl: row.avatar_url || "",
+  };
+}
+
+function snapshot(row) {
+  const p = row?.payload || {};
+  const temperature = Number(row?.temperature_c ?? p.temperature_c ?? 0);
+  const humidity = Number(row?.humidity_percent ?? p.humidity_percent ?? 0);
+  const thi = Number(row?.thi ?? p.thi ?? 0);
+  const fanOn = Boolean(row?.fan_state ?? p.fan_state);
+  return { recordedAt: row?.recorded_at || new Date().toISOString(), isDeviceOnline: true, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: "ONLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: "ONLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState: Boolean(row?.pump_state ?? p.pump_state) ? "ON" : "OFF", pumpHeldReason: "" }, series24h: [] };
+}
+
+export function createSupabaseDreamsheepServices() {
+  const client = requireClient();
+  let cached = null;
+  const listeners = new Set();
+  let currentUser = null;
+  const monitoringService = {
+    async refresh() { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(1).maybeSingle(); if (error) throw error; if (data) { cached = snapshot(data); listeners.forEach((listener) => listener(cached)); } return cached; },
+    subscribeTelemetry(listener) { listeners.add(listener); this.refresh().catch(() => {}); const channel = client.channel("dreamsheep-telemetry").on("postgres_changes", { event: "INSERT", schema: "public", table: "telemetry", filter: "device_id=eq.master-01" }, (payload) => { cached = snapshot(payload.new); listeners.forEach((item) => item(cached)); }).subscribe(); return () => { listeners.delete(listener); client.removeChannel(channel); }; },
+    getCachedSnapshot() { return cached; },
+    async getHistory({ node = "all" } = {}) { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(100); if (error) throw error; return (data || []).map((row, id) => ({ id, time: row.recorded_at, nodeLabel: node === "all" ? "Agregasi" : node === "node1" ? "Node 1" : "Node 2", temperature: row.temperature_c, humidity: row.humidity_percent, thi: row.thi, ammonia: row.ammonia_indicator, fanOn: row.fan_state, pumpOn: row.pump_state })); },
+    async getNotifications() { if (!currentUser) return []; const { data, error } = await client.from("notifications").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }); if (error) throw error; return (data || []).map((row) => ({ id: row.id, title: row.title, body: row.body, isRead: Boolean(row.read_at), createdAt: row.created_at })); },
+    async markNotificationRead(id) { const { error } = await client.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).eq("user_id", currentUser?.id); if (error) throw error; },
+  };
+  const authService = {
+    async login(username, password) {
+      const clean = String(username || "").trim().toLowerCase();
+      const candidates = clean.includes("@") ? [clean] : [`${clean}@dreamsheep.web.id`, `${clean}@dreamsheep.local`];
+      let authData = null;
+      let lastError = null;
+      for (const email of candidates) {
+        const { data, error } = await client.auth.signInWithPassword({ email, password });
+        if (!error && data?.user) {
+          authData = data;
+          lastError = null;
+          break;
+        }
+        lastError = error;
+      }
+      if (!authData) {
+        const msg = lastError?.message || "";
+        if (/invalid login credentials/i.test(msg)) throw new Error("Username/email atau password salah.");
+        throw lastError || new Error("Login gagal.");
+      }
+      const { data: row, error: profileError } = await client.from("profiles").select("*").eq("id", authData.user.id).single();
+      if (profileError) throw profileError;
+      if (row.is_active === false) {
+        await client.auth.signOut();
+        localStorage.removeItem("dreamsheep_user_v1");
+        throw new Error("Akun ini dinonaktifkan oleh Admin.");
+      }
+      currentUser = profile({ ...row, email: authData.user.email });
+      currentUser.id = authData.user.id;
+      localStorage.setItem("dreamsheep_user_v1", JSON.stringify(currentUser));
+      return currentUser;
+    },
+    async restoreSession() {
+      const { data, error } = await client.auth.getSession();
+      if (error || !data?.session?.user) {
+        currentUser = null;
+        localStorage.removeItem("dreamsheep_user_v1");
+        return null;
+      }
+      const { data: row, error: profileError } = await client.from("profiles").select("*").eq("id", data.session.user.id).single();
+      if (profileError || !row || row.is_active === false) {
+        await client.auth.signOut();
+        currentUser = null;
+        localStorage.removeItem("dreamsheep_user_v1");
+        return null;
+      }
+      currentUser = profile({ ...row, email: data.session.user.email });
+      currentUser.id = data.session.user.id;
+      localStorage.setItem("dreamsheep_user_v1", JSON.stringify(currentUser));
+      return currentUser;
+    },
+    async logout() { await client.auth.signOut(); currentUser = null; localStorage.removeItem("dreamsheep_user_v1"); },
+    async uploadAvatar(file) {
+      if (!currentUser?.id) throw new Error("Sesi login tidak tersedia.");
+      const { blob, contentType, extension } = await compressAvatarFile(file);
+      const path = `${currentUser.id}/avatar.${extension}`;
+      const upload = await client.storage.from("avatars").upload(path, blob, { upsert: true, contentType, cacheControl: "3600" });
+      if (upload.error) throw upload.error;
+      const { data: pub } = client.storage.from("avatars").getPublicUrl(path);
+      const versionedUrl = `${pub.publicUrl}?v=${Date.now()}`;
+      const { data: savedUrl, error: rpcError } = await client.rpc("set_own_avatar", { new_avatar_url: versionedUrl });
+      if (rpcError) throw rpcError;
+      currentUser = { ...currentUser, avatarUrl: savedUrl || versionedUrl };
+      localStorage.setItem("dreamsheep_user_v1", JSON.stringify(currentUser));
+      return currentUser;
+    },
+    async removeAvatar() {
+      if (!currentUser?.id) throw new Error("Sesi login tidak tersedia.");
+      await client.storage.from("avatars").remove([`${currentUser.id}/avatar.webp`, `${currentUser.id}/avatar.jpg`]).catch(() => {});
+      const { error: rpcError } = await client.rpc("set_own_avatar", { new_avatar_url: "" });
+      if (rpcError) throw rpcError;
+      currentUser = { ...currentUser, avatarUrl: "" };
+      localStorage.setItem("dreamsheep_user_v1", JSON.stringify(currentUser));
+      return currentUser;
+    },
+    getCurrentUser() { try { currentUser ||= JSON.parse(localStorage.getItem("dreamsheep_user_v1")); } catch {} return currentUser; },
+    switchDemoRole() { return currentUser; },
+  };
+  const adminSettingsService = {
+    async getThresholds() {
+      const { data, error } = await client.from("thresholds_config").select("*").eq("id", true).single();
+      if (error) throw error;
+      return { version: data.version, thiFanOn: data.thi_fan_on, thiFanOff: data.thi_fan_off, ammoniaPumpOn: data.ammonia_pump_on, pumpSprayDurationSec: data.pump_spray_duration_sec, pumpCooldownMin: data.pump_cooldown_min, alertCooldownMin: data.alert_cooldown_min, syncStatus: data.sync_status, updatedAt: data.updated_at, updatedBy: data.updated_by };
+    },
+    async updateThresholds(payload, actorUsername = "admin") {
+      if (Number(payload.thiFanOff) >= Number(payload.thiFanOn)) throw new Error("Ambang THI OFF harus lebih kecil daripada ambang THI ON.");
+      const { data, error } = await client.from("thresholds_config").update({ thi_fan_on: Number(payload.thiFanOn), thi_fan_off: Number(payload.thiFanOff), ammonia_pump_on: Number(payload.ammoniaPumpOn), pump_spray_duration_sec: Number(payload.pumpSprayDurationSec), pump_cooldown_min: Number(payload.pumpCooldownMin), alert_cooldown_min: Number(payload.alertCooldownMin), version: (await this.getThresholds()).version + 1, sync_status: "PENDING", updated_by: currentUser.id, updated_at: new Date().toISOString() }).eq("id", true).select().single();
+      if (error) throw error;
+      await client.from("audit_log").insert({ actor_id: currentUser.id, action: "THRESHOLD_UPDATE", target_type: "thresholds_config", target_id: "default", result: "PENDING", metadata: { actorUsername } });
+      return { ...payload, version: data.version, syncStatus: data.sync_status, updatedAt: data.updated_at, updatedBy: actorUsername };
+    },
+    async getDevices() { const { data, error } = await client.from("devices").select("*").order("id"); if (error) throw error; return (data || []).map((d) => ({ id: d.id, code: d.id, name: d.name, location: d.name, firmwareVersion: "-", status: d.connection, readiness: d.readiness })); },
+    async updateDeviceConfig(deviceId, payload) { const { data, error } = await client.from("devices").update(payload).eq("id", deviceId).select().single(); if (error) throw error; return data; },
+    async getUsers() { const { data, error } = await client.from("profiles").select("*").order("created_at", { ascending: false }); if (error) throw error; return (data || []).map(profile); },
+    async upsertUser(userPayload) { if (!userPayload.id) throw new Error("Buat akun Auth melalui Supabase Dashboard atau Edge Function terlebih dahulu."); const { data, error } = await client.from("profiles").upsert({ id: userPayload.id, username: userPayload.username.trim().toLowerCase(), full_name: userPayload.fullName.trim(), role: userPayload.role === "admin" ? "admin" : "farmer" }).select().single(); if (error) throw error; return profile(data); },
+    async toggleUserActive(userId) { if (userId === currentUser?.id) throw new Error("Admin tidak dapat menonaktifkan akun yang sedang digunakan."); const { data: target, error: readError } = await client.from("profiles").select("id,role,is_active").eq("id", userId).single(); if (readError) throw readError; if (target.role === "admin" && target.is_active) { const { count, error } = await client.from("profiles").select("id", { count: "exact", head: true }).eq("role", "admin").eq("is_active", true); if (error) throw error; if (count <= 1) throw new Error("Tidak dapat menonaktifkan akun Admin aktif terakhir."); } const { error } = await client.from("profiles").update({ is_active: !target.is_active }).eq("id", userId); if (error) throw error; },
+    async getFirmwareReleases() { const { data, error } = await client.from("firmware_releases").select("*").order("created_at", { ascending: false }); if (error) throw error; return (data || []).map((r) => ({ ...r, targetDevice: r.target_device, fileName: r.file_name, otaStatus: r.ota_status, uploadedAt: r.created_at })); },
+    async triggerOtaUpdate({ version, changelog, file, fileName, targetDevice }) { if (!file && !fileName) throw new Error("Pilih file firmware .bin terlebih dahulu."); let storagePath = null; if (file) { if (!file.name.endsWith(".bin")) throw new Error("File firmware harus berformat .bin."); storagePath = `${targetDevice}/${Date.now()}-${file.name}`; const upload = await client.storage.from("firmware-bins").upload(storagePath, file, { upsert: false, contentType: "application/octet-stream" }); if (upload.error) throw upload.error; } const { data, error } = await client.from("firmware_releases").insert({ version, changelog: changelog || "", file_name: file?.name || fileName, storage_path: storagePath, target_device: targetDevice, created_by: currentUser.id }).select().single(); if (error) throw error; const command = await client.from("commands").insert({ device_id: targetDevice, actuator: "ota", requested_by: currentUser.id, payload: { release_id: data.id, version, storage_path: storagePath } }); if (command.error) throw command.error; return { ...data, targetDevice, fileName: data.file_name, otaStatus: data.ota_status }; },
+    async getAuditLogs() { const { data, error } = await client.from("audit_log").select("*").order("created_at", { ascending: false }).limit(100); if (error) throw error; return (data || []).map((l) => ({ id: l.id, eventType: l.action, description: l.action, actor: l.actor_id, role: "admin", createdAt: l.created_at })); },
+  };
+  return { authService, monitoringService, adminSettingsService };
+}
