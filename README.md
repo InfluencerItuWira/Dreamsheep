@@ -4,7 +4,7 @@
 
 ### Sistem Pemantauan Mikroklimat & Otomasi Kandang Domba Berbasis IoT
 
-*Termoregulasi Kipas Berbasis THI + Bioremediasi Emisi Amonia ($\text{NH}_3$) dengan Fail-Safe Edge Automation*
+*Termoregulasi Kipas Berbasis THI + Bioremediasi Emisi Amonia (NH3) dengan Fail-Safe Edge Automation*
 
 [![Live PWA](https://img.shields.io/badge/PWA_Live-dreamsheep.web.id-23436B?style=flat-square&logo=vercel)](https://dreamsheep.web.id)
 [![MQTT TLS](https://img.shields.io/badge/MQTT_TLS-8883_TLSv1.3-16A34A?style=flat-square&logo=eclipse-mosquitto)](services/bridge-worker)
