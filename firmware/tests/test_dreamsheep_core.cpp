@@ -249,6 +249,40 @@ void test_telemetry_payload_contract() {
   assert(tel.find("\"ammonia_indicator\":8.50") != std::string::npos);
 }
 
+void test_nh3_calibration_conversion() {
+  // Clean-air / baseline voltage (~0.50V) -> 0.0 ppm
+  const float clean_ppm = compute_nh3_ppm_from_voltage(0.50f);
+  assert(is_valid_nh3(clean_ppm));
+  assert(std::fabs(clean_ppm) < 0.01f);
+
+  // Clean-air ADC near R0 (~0.588V / ADC 730) -> ~0 ppm
+  const float r0_ppm = compute_nh3_ppm_from_adc(730);
+  assert(is_valid_nh3(r0_ppm));
+  assert(r0_ppm >= 0.0f && r0_ppm < 0.1f);
+
+  // Warning threshold range (~1.11V / ADC 1378) -> ~19..22 ppm
+  const float warn_v_ppm = compute_nh3_ppm_from_voltage(1.11f);
+  const float warn_adc_ppm = compute_nh3_ppm_from_adc(1378);
+  assert(is_valid_nh3(warn_v_ppm));
+  assert(is_valid_nh3(warn_adc_ppm));
+  assert(warn_v_ppm >= 19.0f && warn_v_ppm <= 22.0f);
+  assert(warn_adc_ppm >= 19.0f && warn_adc_ppm <= 22.0f);
+
+  // Saturated high voltage (3.29V, 3.30V / ADC 4095) -> clamped to kNh3MaxRaw (300.0f)
+  const float sat_329 = compute_nh3_ppm_from_voltage(3.29f);
+  const float sat_330 = compute_nh3_ppm_from_voltage(3.30f);
+  const float sat_adc = compute_nh3_ppm_from_adc(4095);
+  assert(is_valid_nh3(sat_329) && std::fabs(sat_329 - kNh3MaxRaw) < 0.01f);
+  assert(is_valid_nh3(sat_330) && std::fabs(sat_330 - kNh3MaxRaw) < 0.01f);
+  assert(is_valid_nh3(sat_adc) && std::fabs(sat_adc - kNh3MaxRaw) < 0.01f);
+
+  // Invalid inputs -> -1.0f (!is_valid_nh3)
+  assert(!is_valid_nh3(compute_nh3_ppm_from_voltage(std::numeric_limits<float>::quiet_NaN())));
+  assert(!is_valid_nh3(compute_nh3_ppm_from_voltage(-0.5f)));
+  assert(!is_valid_nh3(compute_nh3_ppm_from_adc(-1)));
+  assert(!is_valid_nh3(compute_nh3_ppm_from_adc(5000)));
+}
+
 } // namespace
 
 int main() {
@@ -261,6 +295,7 @@ int main() {
   test_config_ack_and_power_cycle_persistence();
   test_ota_checksum_rollback_and_confirm();
   test_telemetry_payload_contract();
-  std::cout << "ALL_FIRMWARE_CORE_TESTS_PASSED (9 suites)" << std::endl;
+  test_nh3_calibration_conversion();
+  std::cout << "ALL_FIRMWARE_CORE_TESTS_PASSED (10 suites)" << std::endl;
   return 0;
 }

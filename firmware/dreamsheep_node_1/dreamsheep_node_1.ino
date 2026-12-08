@@ -4,7 +4,7 @@
  * Pengaturan Arduino IDE:
  * - Board: ESP32 Dev Module (package: esp32 by Espressif Systems)
  * - Library (Library Manager): Adafruit SHT31 Library (by Adafruit)
- * - Pin GY-SHT31 (I2C): SDA=GPIO 21, SCL=GPIO 22, Alamat=0x44
+ * - Pin GY-SHT31 (I2C): SDA=GPIO 18, SCL=GPIO 19, Alamat=0x44 / 0x45
  *
  * Provisioning NVS lewat Serial Monitor (115200 baud):
  *   SET master_mac=AA:BB:CC:DD:EE:FF
@@ -29,19 +29,26 @@ using namespace dreamsheep;
 namespace {
 
 constexpr uint8_t kNodeId = 1;
-constexpr int kI2cSdaPin = 21;
-constexpr int kI2cSclPin = 22;
-constexpr uint8_t kSht31Address = 0x44;
-constexpr uint32_t kSampleIntervalMs = 5'000;
+constexpr int kI2cSdaPin = 18;
+constexpr int kI2cSclPin = 19;
+constexpr uint8_t kSht31Addresses[] = {0x44, 0x45};
+constexpr uint32_t kSampleIntervalMs = 3'000;
 constexpr uint8_t kDefaultChannel = 1;
 constexpr uint32_t kWatchdogTimeoutSec = 20;
 
+// Optional local-only compile-time fallback (empty in git; prefer Serial NVS `SET master_mac=...`).
+constexpr char kDefaultMasterMac[] = "";
+
 Adafruit_SHT31 g_sht31;
+bool g_sht31_ok = false;
+uint8_t g_sht31_addr = 0;
 uint8_t g_master_mac[6] = {0};
 bool g_has_master_mac = false;
 uint8_t g_channel = kDefaultChannel;
 uint32_t g_sequence = 0;
 uint64_t g_last_send_ms = 0;
+volatile uint32_t g_tx_ok = 0;
+volatile uint32_t g_tx_fail = 0;
 
 bool parse_mac(const String& text, uint8_t out[6]) {
   int vals[6] = {0};
@@ -52,12 +59,32 @@ bool parse_mac(const String& text, uint8_t out[6]) {
   return true;
 }
 
+bool init_sht31() {
+  for (uint8_t addr : kSht31Addresses) {
+    if (g_sht31.begin(addr)) {
+      g_sht31_addr = addr;
+      return true;
+    }
+  }
+  return false;
+}
+
+void lock_espnow_channel(uint8_t ch) {
+  WiFi.disconnect();
+  esp_wifi_set_promiscuous(true);
+  esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+  esp_wifi_set_promiscuous(false);
+}
+
 void load_node_provisioning() {
+  String mac_str;
   Preferences prefs;
-  if (!prefs.begin("ds_node", true)) return;
-  const String mac_str = prefs.getString("master_mac", "");
-  g_channel = static_cast<uint8_t>(prefs.getUChar("channel", kDefaultChannel));
-  prefs.end();
+  if (prefs.begin("ds_node", true)) {
+    mac_str = prefs.getString("master_mac", "");
+    g_channel = static_cast<uint8_t>(prefs.getUChar("channel", kDefaultChannel));
+    prefs.end();
+  }
+  if (mac_str.isEmpty()) mac_str = kDefaultMasterMac;
   g_has_master_mac = parse_mac(mac_str, g_master_mac);
 }
 
@@ -66,9 +93,22 @@ void register_master_peer() {
   esp_now_peer_info_t peer{};
   std::memcpy(peer.peer_addr, g_master_mac, 6);
   peer.channel = g_channel;
+  peer.ifidx = WIFI_IF_STA;
   peer.encrypt = false;
   esp_now_del_peer(g_master_mac);
   esp_now_add_peer(&peer);
+}
+
+#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+void on_espnow_sent(const wifi_tx_info_t* /*info*/, esp_now_send_status_t status) {
+#else
+void on_espnow_sent(const uint8_t* /*mac_addr*/, esp_now_send_status_t status) {
+#endif
+  if (status == ESP_NOW_SEND_SUCCESS) {
+    ++g_tx_ok;
+  } else {
+    ++g_tx_fail;
+  }
 }
 
 void handle_serial_provisioning() {
@@ -76,11 +116,15 @@ void handle_serial_provisioning() {
   String line = Serial.readStringUntil('\n');
   line.trim();
   if (line == "STATUS") {
-    Serial.printf("NODE %u: mac=%s master_set=%s channel=%u\n",
+    Serial.printf("NODE %u: mac=%s master_set=%s channel=%u sht31_ok=%s addr=0x%02X tx_ok=%lu tx_fail=%lu\n",
                   kNodeId,
                   WiFi.macAddress().c_str(),
                   g_has_master_mac ? "true" : "false",
-                  g_channel);
+                  g_channel,
+                  g_sht31_ok ? "true" : "false",
+                  g_sht31_addr,
+                  static_cast<unsigned long>(g_tx_ok),
+                  static_cast<unsigned long>(g_tx_fail));
     return;
   }
   if (!line.startsWith("SET ")) return;
@@ -115,7 +159,7 @@ void handle_serial_provisioning() {
     prefs.putUChar("channel", static_cast<uint8_t>(ch));
     prefs.end();
     g_channel = static_cast<uint8_t>(ch);
-    esp_wifi_set_channel(g_channel, WIFI_SECOND_CHAN_NONE);
+    lock_espnow_channel(g_channel);
     register_master_peer();
     Serial.printf("OK: updated channel=%u\n", g_channel);
     return;
@@ -142,14 +186,16 @@ void init_watchdog(uint32_t timeout_sec) {
 void setup() {
   Serial.begin(115200);
   Wire.begin(kI2cSdaPin, kI2cSclPin);
-  g_sht31.begin(kSht31Address);
+  Wire.setClock(100000);
+  g_sht31_ok = init_sht31();
 
   init_watchdog(kWatchdogTimeoutSec);
 
   WiFi.mode(WIFI_STA);
   load_node_provisioning();
-  esp_wifi_set_channel(g_channel, WIFI_SECOND_CHAN_NONE);
+  lock_espnow_channel(g_channel);
   if (esp_now_init() == ESP_OK) {
+    esp_now_register_send_cb(on_espnow_sent);
     register_master_peer();
   }
 }
@@ -165,9 +211,15 @@ void loop() {
   }
   g_last_send_ms = now_ms;
 
+  if (!g_sht31_ok) {
+    g_sht31_ok = init_sht31();
+    if (!g_sht31_ok) return;
+  }
+
   const float temp_c = g_sht31.readTemperature();
   const float rh_pct = g_sht31.readHumidity();
   if (!is_valid_temperature(temp_c) || !is_valid_humidity(rh_pct)) {
+    g_sht31_ok = false;
     return;
   }
 

@@ -61,19 +61,25 @@ firmware/
 ### ESP32 Main
 | Komponen | GPIO | Keterangan |
 |---|---|---|
-| Relay Kipas (`fan`) | `GPIO 27` | Output kontrol kipas otomatis berbasis THI |
-| Relay Pompa (`pump`) | `GPIO 26` | Output pompa bioaktivator (aktif hanya jika kipas `ON` dan cooldown selesai) |
-| Sensor NH₃ (`SEN0567`) | `GPIO 34` | Input analog ADC 12-bit (`0–300` skala indikatif) |
+| Relay Kipas (`fan`) | `GPIO 27` | Output kontrol kipas otomatis berbasis THI (**active-LOW**: `ON=LOW`, `OFF=HIGH`) |
+| Relay Pompa (`pump`) | `GPIO 26` | Output pompa bioaktivator (**active-LOW**: aktif hanya jika kipas `ON` dan cooldown selesai) |
+| Sensor NH₃ (`SEN0567`) | `GPIO 34` | Input analog ADC1 12-bit (`ADC_11db`), rata-rata 10 sampel, warmup 30 detik, kurva `Rs/R0` (`0–300` ppm indikatif) |
 
 ### ESP32 Node 1 & Node 2
 | Komponen | GPIO | Keterangan |
 |---|---|---|
-| GY-SHT31 `SDA` | `GPIO 21` | I2C Data (`0x44`) |
-| GY-SHT31 `SCL` | `GPIO 22` | I2C Clock |
+| GY-SHT31 `SDA` | `GPIO 18` | I2C Data (`0x44` / `0x45`, auto-scan & auto-reinit) |
+| GY-SHT31 `SCL` | `GPIO 19` | I2C Clock (`100 kHz`) |
 
 ---
 
 ## 4. Provisioning NVS via Serial Monitor (`115200` baud, Line Ending: `Newline`)
+
+> **Alternatif compile-time lokal:** lihat template lokal (di-ignore git) di `firmware/PROVISIONING_CREDENTIALS.local.md` untuk mengisi fallback `kDefault*` di `provisioning.h` sementara tanpa men-commit credential.
+
+### ESP-NOW & Stabilitas Channel Wi-Fi
+- Master mengelola koneksi Wi-Fi secara non-blocking (`kWifiRetryMs = 30s`, `kWifiAttemptMs = 8s`) dengan `WiFi.setAutoReconnect(false)` dan mengunci radio kembali ke `kEspNowChannel` (`1`) saat Wi-Fi terputus agar paket ESP-NOW dari Node tetap diterima.
+- Node mengunci channel ESP-NOW secara eksplisit (`WIFI_IF_STA`) dan mengirim data setiap `3` detik.
 
 ### Pada ESP32 Main
 Kirim satu per satu (perintah `STATUS` tidak pernah mencetak nilai password):

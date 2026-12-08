@@ -33,6 +33,7 @@
 #include <esp_now.h>
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
+#include <esp_wifi.h>
 #include <mbedtls/sha256.h>
 #include <time.h>
 
@@ -89,10 +90,54 @@ void write_relays(const ActuatorSnapshot& snap) {
   digitalWrite(cfg::kPinPumpRelay, (snap.pump_state == PumpState::ON) ? on_level : off_level);
 }
 
-float read_nh3_indicative() {
-  const int raw = analogRead(cfg::kPinNh3Adc);
-  if (raw < 0) return -1.0f;
-  return (static_cast<float>(raw) / cfg::kAdcMaxCounts) * cfg::kNh3IndicativeScale;
+int read_nh3_raw_averaged() {
+  long total = 0;
+  for (int i = 0; i < cfg::kNh3SampleCount; ++i) {
+    total += analogRead(cfg::kPinNh3Adc);
+    delay(2);
+  }
+  return static_cast<int>(total / cfg::kNh3SampleCount);
+}
+
+float read_nh3_indicative(uint64_t now_ms) {
+  const int raw = read_nh3_raw_averaged();
+  if (now_ms < cfg::kNh3WarmupMs) {
+    return 0.0f;
+  }
+  return compute_nh3_ppm_from_adc(raw);
+}
+
+/** Non-blocking Wi-Fi reconnect manager that keeps ESP-NOW locked on kEspNowChannel when offline. */
+void manage_wifi(uint64_t now_ms) {
+  static bool trying = false;
+  static bool first_attempt = true;
+  static bool ntp_configured = false;
+  static uint64_t attempt_started_ms = 0;
+
+  if (!nvs::is_provisioned(g_secrets)) return;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    trying = false;
+    if (!ntp_configured) {
+      configTime(0, 0, "pool.ntp.org", "time.google.com");
+      ntp_configured = true;
+    }
+    return;
+  }
+
+  if (!trying) {
+    if (first_attempt || (now_ms - attempt_started_ms >= cfg::kWifiRetryMs)) {
+      first_attempt = false;
+      trying = true;
+      attempt_started_ms = now_ms;
+      WiFi.begin(g_secrets.wifi_ssid.c_str(), g_secrets.wifi_pass.c_str());
+    }
+  } else if (now_ms - attempt_started_ms >= cfg::kWifiAttemptMs) {
+    trying = false;
+    attempt_started_ms = now_ms;
+    WiFi.disconnect(false);
+    esp_wifi_set_channel(cfg::kEspNowChannel, WIFI_SECOND_CHAN_NONE);
+  }
 }
 
 #if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
@@ -329,9 +374,13 @@ void init_watchdog(uint32_t timeout_sec) {
 
 void setup() {
   Serial.begin(115200);
+  const int off_level = cfg::kRelayActiveHigh ? LOW : HIGH;
   pinMode(cfg::kPinFanRelay, OUTPUT);
   pinMode(cfg::kPinPumpRelay, OUTPUT);
+  digitalWrite(cfg::kPinFanRelay, off_level);
+  digitalWrite(cfg::kPinPumpRelay, off_level);
   analogReadResolution(12);
+  analogSetPinAttenuation(cfg::kPinNh3Adc, ADC_11db);
 
   init_watchdog(cfg::kWatchdogTimeoutSec);
 
@@ -344,19 +393,22 @@ void setup() {
   g_router = new CommandRouter(g_secrets.device_id.c_str());
 
   WiFi.mode(WIFI_STA);
-  if (nvs::is_provisioned(g_secrets)) {
-    WiFi.begin(g_secrets.wifi_ssid.c_str(), g_secrets.wifi_pass.c_str());
-    configTime(0, 0, "pool.ntp.org", "time.google.com");
-  }
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
+  esp_wifi_set_channel(cfg::kEspNowChannel, WIFI_SECOND_CHAN_NONE);
 
   if (esp_now_init() == ESP_OK) {
     esp_now_register_recv_cb(on_espnow_recv);
   }
 
   g_tls_client.setCACert(tls::kIsrgRootX1Pem);
+  g_tls_client.setTimeout(cfg::kMqttSocketTimeoutSec);
   g_mqtt.setBufferSize(1024); // Wajib di Arduino IDE karena flag -DMQTT_MAX_PACKET_SIZE tidak diteruskan ke library.
+  g_mqtt.setSocketTimeout(cfg::kMqttSocketTimeoutSec);
   g_mqtt.setServer(cfg::kMqttHost, cfg::kMqttPort);
   g_mqtt.setCallback(on_mqtt_message);
+
+  manage_wifi(millis());
 }
 
 void loop() {
@@ -364,11 +416,12 @@ void loop() {
   nvs::handle_serial_provisioning(g_secrets);
 
   const uint64_t now_ms = millis();
+  manage_wifi(now_ms);
   drain_espnow_packets(now_ms);
 
   if (now_ms - g_last_control_ms >= cfg::kControlLoopMs) {
     g_last_control_ms = now_ms;
-    const AggregatedReading reading = g_nodes.aggregate(read_nh3_indicative(), now_ms);
+    const AggregatedReading reading = g_nodes.aggregate(read_nh3_indicative(now_ms), now_ms);
     const ActuatorSnapshot snap = g_controller.step(reading, now_ms);
     write_relays(snap);
 

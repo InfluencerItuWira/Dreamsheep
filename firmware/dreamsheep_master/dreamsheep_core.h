@@ -39,6 +39,26 @@ inline bool validate_thresholds(const Thresholds& t) {
   return true;
 }
 
+/** Converts SEN0567 analog voltage (V) into indicative NH3 ppm clamped to [0, kNh3MaxRaw], or -1 on invalid input. */
+inline float compute_nh3_ppm_from_voltage(float voltage_v) {
+  if (!std::isfinite(voltage_v) || voltage_v < 0.0f) return -1.0f;
+  const float clamped_v = std::max(voltage_v, 0.01f);
+  float rs = 47.0f * (3.3f - clamped_v) / clamped_v;
+  if (rs <= 0.0f) rs = 0.01f;
+  float ratio = rs / 216.8f;
+  if (ratio <= 0.01f) ratio = 0.01f;
+  const float ppm = std::pow(ratio, -3.56f) - 1.0f;
+  if (!std::isfinite(ppm) || ppm < 0.0f) return 0.0f;
+  return std::min(ppm, kNh3MaxRaw);
+}
+
+/** Converts 12-bit ESP32 ADC raw counts (0..4095) into indicative NH3 ppm, or -1 on invalid count. */
+inline float compute_nh3_ppm_from_adc(int raw_adc) {
+  if (raw_adc < 0 || raw_adc > 4095) return -1.0f;
+  const float voltage_v = static_cast<float>(raw_adc) * (3.3f / 4095.0f);
+  return compute_nh3_ppm_from_voltage(voltage_v);
+}
+
 class ThresholdStorage {
 public:
   virtual ~ThresholdStorage() = default;

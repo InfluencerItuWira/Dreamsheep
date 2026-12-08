@@ -7,13 +7,26 @@
 
 namespace dreamsheep::nvs {
 
+// Optional local-only compile-time fallback (DO NOT COMMIT REAL CREDENTIALS).
+// Leave empty to provision via Serial Monitor NVS (`SET <key>=<value>`).
+// See untracked guide: firmware/PROVISIONING_CREDENTIALS.local.md
+constexpr char kDefaultDeviceId[] = "master-01";
+constexpr char kDefaultWifiSsid[] = "";
+constexpr char kDefaultWifiPass[] = "";
+constexpr char kDefaultMqttUser[] = "";
+constexpr char kDefaultMqttPass[] = "";
+
 struct ProvisionedSecrets {
   String wifi_ssid;
   String wifi_pass;
-  String device_id = "master-01";
+  String device_id = kDefaultDeviceId;
   String mqtt_user;
   String mqtt_pass;
 };
+
+inline bool is_real_credential(const String& v) {
+  return !v.isEmpty() && !v.startsWith("CHANGE_ME");
+}
 
 class NvsThresholdStorage : public ThresholdStorage {
 public:
@@ -57,18 +70,27 @@ public:
 inline ProvisionedSecrets load_provisioned_secrets() {
   ProvisionedSecrets out;
   Preferences prefs;
-  if (!prefs.begin("ds_prov", true)) return out;
-  out.wifi_ssid = prefs.getString("wifi_ssid", "");
-  out.wifi_pass = prefs.getString("wifi_pass", "");
-  out.device_id = prefs.getString("device_id", "master-01");
-  out.mqtt_user = prefs.getString("mqtt_user", "");
-  out.mqtt_pass = prefs.getString("mqtt_pass", "");
-  prefs.end();
+  if (prefs.begin("ds_prov", true)) {
+    out.wifi_ssid = prefs.getString("wifi_ssid", "");
+    out.wifi_pass = prefs.getString("wifi_pass", "");
+    out.device_id = prefs.getString("device_id", "");
+    out.mqtt_user = prefs.getString("mqtt_user", "");
+    out.mqtt_pass = prefs.getString("mqtt_pass", "");
+    prefs.end();
+  }
+  if (out.wifi_ssid.isEmpty()) out.wifi_ssid = kDefaultWifiSsid;
+  if (out.wifi_pass.isEmpty()) out.wifi_pass = kDefaultWifiPass;
+  if (out.device_id.isEmpty()) out.device_id = kDefaultDeviceId;
+  if (out.mqtt_user.isEmpty()) out.mqtt_user = kDefaultMqttUser;
+  if (out.mqtt_pass.isEmpty()) out.mqtt_pass = kDefaultMqttPass;
   return out;
 }
 
 inline bool is_provisioned(const ProvisionedSecrets& s) {
-  return !s.wifi_ssid.isEmpty() && !s.device_id.isEmpty() && !s.mqtt_user.isEmpty() && !s.mqtt_pass.isEmpty();
+  return is_real_credential(s.wifi_ssid) &&
+         is_real_credential(s.device_id) &&
+         is_real_credential(s.mqtt_user) &&
+         is_real_credential(s.mqtt_pass);
 }
 
 /** Handles interactive USB-serial provisioning commands without echoing secret values. */
