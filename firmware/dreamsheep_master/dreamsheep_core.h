@@ -175,13 +175,12 @@ private:
   std::array<NodeSample, 2> nodes_{};
 };
 
-enum class PumpState { OFF, ON, COOLDOWN, HELD_BY_INTERLOCK };
+enum class PumpState { OFF, ON, COOLDOWN };
 
 inline const char* pump_state_str(PumpState state) {
   switch (state) {
     case PumpState::ON: return "ON";
     case PumpState::COOLDOWN: return "COOLDOWN";
-    case PumpState::HELD_BY_INTERLOCK: return "HELD_BY_INTERLOCK";
     case PumpState::OFF:
     default: return "OFF";
   }
@@ -191,7 +190,6 @@ struct ActuatorSnapshot {
   bool fan_state = false;
   const char* fan_mode = "AUTO";
   PumpState pump_state = PumpState::OFF;
-  bool pump_held_by_interlock = false;
   bool sensor_fault = false;
   bool relay_fault = false;
 };
@@ -219,31 +217,19 @@ public:
       fan_on_ = true; // Safe state ON on sensor/relay fault
       snap.fan_state = true;
       snap.pump_state = PumpState::OFF;
-      snap.pump_held_by_interlock = false;
       return snap;
     }
 
-    // Automatic THI control with hysteresis; never driven by manual commands.
+    // Automatic THI control with hysteresis (kept separate from temporary NH3 fan co-activation).
     if (reading.thi >= thresholds_.thi_fan_on) {
-      fan_on_ = true;
+      thi_high_ = true;
     } else if (reading.thi <= thresholds_.thi_fan_off) {
-      fan_on_ = false;
+      thi_high_ = false;
     }
-    snap.fan_state = fan_on_;
 
     const bool nh3_high = reading.nh3_valid && (reading.ammonia_indicator >= thresholds_.ammonia_pump_on);
 
-    if (!fan_on_) {
-      if (spraying_) {
-        spraying_ = false;
-        cooldown_until_ms_ = now_ms + cooldown_ms();
-      }
-      snap.pump_held_by_interlock = nh3_high;
-      snap.pump_state = nh3_high ? PumpState::HELD_BY_INTERLOCK : PumpState::OFF;
-      return snap;
-    }
-
-    // Fan is ON: evaluate spray window, expiry, cooldown, and trigger.
+    // Evaluate pump spray window, expiry, cooldown, and trigger independently of THI.
     if (spraying_) {
       if (now_ms >= spray_until_ms_) {
         spraying_ = false;
@@ -252,22 +238,19 @@ public:
       } else {
         snap.pump_state = PumpState::ON;
       }
-      return snap;
-    }
-
-    if (now_ms < cooldown_until_ms_) {
+    } else if (now_ms < cooldown_until_ms_) {
       snap.pump_state = PumpState::COOLDOWN;
-      return snap;
-    }
-
-    if (nh3_high) {
+    } else if (nh3_high) {
       spraying_ = true;
       spray_until_ms_ = now_ms + static_cast<uint64_t>(thresholds_.pump_spray_duration_sec) * 1000ULL;
       snap.pump_state = PumpState::ON;
-      return snap;
+    } else {
+      snap.pump_state = PumpState::OFF;
     }
 
-    snap.pump_state = PumpState::OFF;
+    // Co-activate fan whenever THI is high, NH3 is high, or pump is actively spraying.
+    fan_on_ = thi_high_ || nh3_high || spraying_;
+    snap.fan_state = fan_on_;
     return snap;
   }
 
@@ -277,6 +260,7 @@ private:
   }
 
   Thresholds thresholds_{};
+  bool thi_high_ = false;
   bool fan_on_ = false;
   bool spraying_ = false;
   uint64_t spray_until_ms_ = 0;
@@ -537,7 +521,7 @@ inline std::string build_telemetry_json(
       "{\"schema_version\":1,\"message_id\":\"%s\",\"device_id\":\"%s\",\"timestamp\":\"%s\","
       "\"type\":\"telemetry\",\"payload\":{\"temperature_c\":%.2f,\"humidity_percent\":%.2f,"
       "\"thi\":%.2f,\"ammonia_indicator\":%.2f,\"fan_state\":%s,\"fan_mode\":\"%s\","
-      "\"pump_state\":\"%s\",\"pump_held_by_interlock\":%s,\"sensor_fault\":%s,"
+      "\"pump_state\":\"%s\",\"sensor_fault\":%s,"
       "\"relay_fault\":%s,\"config_version\":%llu}}",
       message_id.c_str(),
       device_id.c_str(),
@@ -549,7 +533,6 @@ inline std::string build_telemetry_json(
       actuators.fan_state ? "true" : "false",
       actuators.fan_mode,
       pump_state_str(actuators.pump_state),
-      actuators.pump_held_by_interlock ? "true" : "false",
       actuators.sensor_fault ? "true" : "false",
       actuators.relay_fault ? "true" : "false",
       static_cast<unsigned long long>(config_version));

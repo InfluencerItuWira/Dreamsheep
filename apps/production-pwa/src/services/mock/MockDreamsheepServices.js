@@ -147,7 +147,6 @@ export function createMockDreamsheepServices() {
       fanOn: true,
       fanMode: "AUTO",
       pumpState: "OFF",
-      pumpHeldReason: "",
     },
     series24h: INITIAL_SERIES_24H,
   };
@@ -246,7 +245,7 @@ export function createMockDreamsheepServices() {
       version: "v1.0.2",
       targetDevice: "master-01",
       fileName: "dreamsheep-master-v1.0.2.bin",
-      changelog: "Dukungan interlock pompa & MQTT LWT stabil.",
+      changelog: "Dukungan otomasi kipas/pompa & MQTT LWT stabil.",
       otaStatus: "SUCCESS",
       uploadedAt: "01 Des 2026, 14:20 WIB",
     },

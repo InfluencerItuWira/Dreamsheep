@@ -75,12 +75,12 @@ Master menghitung THI per Node. Dua Node valid dirata-ratakan; satu Node valid m
 Prioritas:
 
 ```text
-EMERGENCY_STOP → FAULT → INTERLOCK → THI AUTO → state terakhir
+EMERGENCY_STOP → FAULT → AUTO (THI & NH₃) → state terakhir
 ```
 
-Kipas beroperasi otomatis menggunakan logika histeresis lokal pada ESP32 Master: `THI ≥ thi_fan_on` mengaktifkan kipas (`ON`), `THI ≤ thi_fan_off` mematikan kipas (`OFF`), dan nilai di antara keduanya mempertahankan state terakhir.
+Kipas beroperasi otomatis menggunakan logika histeresis lokal pada ESP32 Master: `THI ≥ thi_fan_on` mengaktifkan kipas (`ON`), `THI ≤ thi_fan_off` mematikan kipas (`OFF`), dan nilai di antara keduanya mempertahankan state terakhir. Selain itu, kipas juga langsung menyala bersamaan (*co-activation*) ketika `NH₃ ≥ ammonia_pump_on` atau selama pompa aktif menyemprot.
 
-Pompa hanya boleh aktif jika NH₃ `≥ ammonia_pump_on` dan kipas benar-benar ON. Kipas OFF memaksa pompa OFF dengan status `HELD_BY_INTERLOCK`. Spray berlangsung 15 detik dan cooldown 900 detik. Kipas mati saat spray langsung mematikan pompa dan memulai cooldown.
+Pompa aktif secara otomatis apabila `NH₃ ≥ ammonia_pump_on` dan masa cooldown telah selesai, sekaligus ikut menyalakan kipas secara bersamaan (tanpa menahan pompa saat THI rendah). Spray berlangsung 15 detik dan cooldown 900 detik.
 
 Emergency-stop menggunakan input digital fail-safe Master dengan debounce hardware/software 100 ms. Semua relay OFF. Boot saat emergency aktif tetap `EMERGENCY_STOP`. Reset manual hanya Admin setelah self-check; command lama tidak dijalankan.
 
@@ -132,12 +132,12 @@ OTA v1 hanya ESP32 Master. Admin memilih satu device `ONLINE`, `READY`, sehat, t
 
 ## 11. Kriteria penerimaan utama
 
-- Otomasi dan interlock tetap berjalan saat internet/server mati.
+- Otomasi lokal tetap berjalan saat internet/server mati.
 - Dua Node valid menghasilkan THI rata-rata; data stale tidak dipakai otomasi.
-- Pompa tidak pernah aktif saat kipas OFF.
+- Saat NH₃ tinggi (`≥ ammonia_pump_on`), kipas dan pompa bekerja bersamaan (*co-activation*) sehingga pompa tidak pernah menyemprot tanpa kipas aktif.
 - Command tidak dapat race atau dieksekusi dua kali.
 - Device tidak menjadi `READY` sebelum konfigurasi terkonfirmasi.
 - PWA tidak menampilkan data stale sebagai live.
-- User tidak dapat melewati RLS, assignment, interlock, fault, atau emergency-stop.
+- User tidak dapat melewati RLS, assignment, fault, atau emergency-stop.
 - OTA hash gagal atau boot gagal tidak menghilangkan firmware valid sebelumnya.
 - Retry dan recovery rutin tidak meminta tindakan Admin.

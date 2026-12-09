@@ -14,7 +14,7 @@ Supabase adalah *single source of truth* untuk aplikasi web dan pencatatan histo
 ## 2. Batas Tanggung Jawab
 
 - **ESP32 Node:** baca SHT31, validasi dasar, sequence, kirim data ke Master melalui ESP-NOW.
-- **ESP32 Master:** agregasi Node, hitung THI, baca sensor amonia (`SEN0567`), otomasi kipas/pompa, interlock, emergency-stop, fallback threshold, penyimpanan NVS/LittleFS, MQTT over TLS.
+- **ESP32 Master:** agregasi Node, hitung THI, baca sensor amonia (`SEN0567`), otomasi kipas/pompa (*co-activation* NH₃), emergency-stop, fallback threshold, penyimpanan NVS/LittleFS, MQTT over TLS.
 - **Mosquitto:** broker MQTT TLS, ACL per device, persistence, LWT, antrean pendek.
 - **Bridge Worker:** validasi, deduplikasi, persistence Supabase, command lifecycle, ACK, offline detection, alert, WhatsApp retry via WAHA, OTA orchestration, audit, health endpoint.
 - **Supabase:** Auth, PostgreSQL, RLS, Realtime, Storage (`firmware-bins` & `avatars`), telemetry, command, audit.
@@ -88,12 +88,12 @@ Command recovery: UNKNOWN → APPLIED | FAILED | EXPIRED
 Prioritas aktuator:
 
 ```text
-EMERGENCY_STOP → FAULT → INTERLOCK → THI AUTO → state terakhir
+EMERGENCY_STOP → FAULT → AUTO (THI & NH₃) → state terakhir
 ```
 
 - THI normal `≤70`, waspada `>70 dan <80`, kritis `≥80`.
 - THI dihitung Master per Node; dua Node valid dirata-ratakan, satu valid `PARTIAL`, nol valid `FAULT` dengan kipas safe-state ON.
-- Otomasi histeresis kipas: aktif (`ON`) saat `THI ≥ thi_fan_on`, mati (`OFF`) saat `THI ≤ thi_fan_off`, mempertahankan state di antara keduanya. Pompa hanya boleh aktif saat kipas ON (`NH₃ ≥ ammonia_pump_on`), spray 15 detik, cooldown 900 detik.
+- Otomasi histeresis kipas: aktif (`ON`) saat `THI ≥ thi_fan_on`, mati (`OFF`) saat `THI ≤ thi_fan_off`, mempertahankan state di antara keduanya. Saat `NH₃ ≥ ammonia_pump_on`, pompa aktif (spray 15 detik, cooldown 900 detik) dan kipas menyala bersamaan (*co-activation*) tanpa menahan pompa pada THI rendah.
 - Emergency input fail-safe debounce 100 ms; boot saat emergency aktif tetap `EMERGENCY_STOP`; reset oleh Admin setelah self-check.
 - GPIO hanya merepresentasikan `logical_output_state`, bukan feedback fisik relay/aktuator.
 
@@ -116,9 +116,9 @@ Supabase RLS membatasi akses berdasarkan role (`admin`/`farmer`) dan assignment 
 ## 10. Kriteria Penerimaan Desain
 
 - Otomasi lokal tetap berjalan saat internet, Worker, Supabase, atau deployment PWA gagal.
-- Pompa tidak pernah aktif saat kipas OFF.
+- Saat NH₃ tinggi (`≥ ammonia_pump_on`), kipas dan pompa bekerja bersamaan (*co-activation*) sehingga pompa tidak pernah aktif tanpa kipas.
 - Duplicate `message_id` dan `command_id` tidak menghasilkan eksekusi atau penyimpanan ganda.
 - Device tidak berstatus `READY` sebelum ACK konfigurasi dan telemetry `config_version` cocok.
 - Retry, replay, expiry, dan rekonsiliasi berjalan tanpa intervensi Admin rutin.
-- PWA tidak menerima akses MQTT langsung dan tidak dapat melewati RLS, assignment, interlock, fault, atau emergency-stop.
+- PWA tidak menerima akses MQTT langsung dan tidak dapat melewati RLS, assignment, fault, atau emergency-stop.
 - OTA gagal hash atau gagal boot selalu mempertahankan firmware kerja sebelumnya.

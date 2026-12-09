@@ -102,7 +102,7 @@ void test_thi_thresholds_and_hysteresis() {
   assert(ctrl.step(r, 5'000).fan_state == false);
 }
 
-void test_pump_spray_cooldown_and_interlock() {
+void test_pump_spray_cooldown_and_fan_coactivation() {
   Thresholds t{};
   t.thi_fan_on = 75.0f;
   t.thi_fan_off = 72.0f;
@@ -111,7 +111,7 @@ void test_pump_spray_cooldown_and_interlock() {
   t.pump_cooldown_min = 15;
   AutomationController ctrl(t);
 
-  // High NH3 with fan OFF -> HELD_BY_INTERLOCK
+  // High NH3 with low THI -> BOTH fan and pump activate immediately (no interlock holding pump)
   AggregatedReading r{};
   r.health = SensorHealth::OK;
   r.valid_nodes = 2;
@@ -119,38 +119,46 @@ void test_pump_spray_cooldown_and_interlock() {
   r.ammonia_indicator = 30.0f;
   r.thi = 70.0f;
 
-  ActuatorSnapshot held = ctrl.step(r, 1'000);
-  assert(!held.fan_state);
-  assert(held.pump_state == PumpState::HELD_BY_INTERLOCK);
-  assert(held.pump_held_by_interlock == true);
-
-  // Fan turns ON -> pump sprays for 15s
-  r.thi = 76.0f;
-  ActuatorSnapshot spray1 = ctrl.step(r, 2'000);
+  ActuatorSnapshot spray1 = ctrl.step(r, 1'000);
   assert(spray1.fan_state == true);
   assert(spray1.pump_state == PumpState::ON);
-  assert(ctrl.step(r, 10'000).pump_state == PumpState::ON);
 
-  // After 15s (2000 + 15000 = 17000) -> enters 15-min cooldown
-  ActuatorSnapshot cool = ctrl.step(r, 17'000);
+  // Mid-spray (t = 10s) -> both fan and pump remain ON
+  ActuatorSnapshot mid = ctrl.step(r, 10'000);
+  assert(mid.fan_state == true);
+  assert(mid.pump_state == PumpState::ON);
+
+  // After 15s (1000 + 15000 = 16000) -> pump enters 15-min cooldown; high NH3 keeps fan ON
+  ActuatorSnapshot cool = ctrl.step(r, 16'000);
   assert(cool.pump_state == PumpState::COOLDOWN);
+  assert(cool.fan_state == true);
 
-  // Still blocked during cooldown even with high NH3 + fan ON
-  assert(ctrl.step(r, 17'000 + 60'000).pump_state == PumpState::COOLDOWN);
+  // When NH3 drops to normal while THI is in deadband (never crossed thi_fan_on) -> fan turns OFF, cooldown holds
+  r.ammonia_indicator = 10.0f;
+  r.thi = 73.5f;
+  ActuatorSnapshot settled = ctrl.step(r, 30'000);
+  assert(settled.fan_state == false);
+  assert(settled.pump_state == PumpState::COOLDOWN);
 
-  // After 15 min cooldown (17000 + 900000 = 917000) -> sprays again
-  ActuatorSnapshot spray2 = ctrl.step(r, 917'000);
+  // Still blocked during cooldown even if NH3 rises again (while fan co-activates for NH3)
+  r.ammonia_indicator = 30.0f;
+  r.thi = 70.0f;
+  ActuatorSnapshot blocked_cool = ctrl.step(r, 60'000);
+  assert(blocked_cool.pump_state == PumpState::COOLDOWN);
+  assert(blocked_cool.fan_state == true);
+
+  // After 15-min cooldown expires (16000 + 900000 = 916000) with high NH3 + low THI -> both ON again
+  ActuatorSnapshot spray2 = ctrl.step(r, 916'000);
+  assert(spray2.fan_state == true);
   assert(spray2.pump_state == PumpState::ON);
 
-  // Fan turns OFF mid-spray -> pump stops immediately & starts cooldown
-  r.thi = 70.0f;
-  ActuatorSnapshot cut = ctrl.step(r, 920'000);
-  assert(!cut.fan_state);
-  assert(cut.pump_state == PumpState::HELD_BY_INTERLOCK);
-
-  // Fan turns back ON right away -> blocked by cooldown started at 920000
-  r.thi = 78.0f;
-  assert(ctrl.step(r, 921'000).pump_state == PumpState::COOLDOWN);
+  // Let second spray finish, then test high THI alone -> fan ON, pump OFF
+  assert(ctrl.step(r, 931'000).pump_state == PumpState::COOLDOWN);
+  r.ammonia_indicator = 10.0f;
+  r.thi = 76.0f;
+  ActuatorSnapshot thi_only = ctrl.step(r, 1'832'000);
+  assert(thi_only.fan_state == true);
+  assert(thi_only.pump_state == PumpState::OFF);
 }
 
 void test_offline_automation_and_fault_safe_state() {
@@ -241,11 +249,11 @@ void test_ota_checksum_rollback_and_confirm() {
 
 void test_telemetry_payload_contract() {
   AggregatedReading r{SensorHealth::OK, 2, 29.1f, 70.0f, 67.9f, 8.5f, true};
-  ActuatorSnapshot s{false, "AUTO", PumpState::OFF, false, false, false};
+  ActuatorSnapshot s{false, "AUTO", PumpState::OFF, false, false};
   const std::string tel = build_telemetry_json("m-1", "master-01", "2026-12-07T00:00:00Z", r, s, 2);
   assert(tel.find("\"fan_mode\":\"AUTO\"") != std::string::npos);
   assert(tel.find("\"pump_state\":\"OFF\"") != std::string::npos);
-  assert(tel.find("\"pump_held_by_interlock\":false") != std::string::npos);
+  assert(tel.find("interlock") == std::string::npos);
   assert(tel.find("\"ammonia_indicator\":8.50") != std::string::npos);
 }
 
@@ -289,7 +297,7 @@ int main() {
   test_sensor_valid_and_invalid();
   test_espnow_connect_timeout_and_reconnect();
   test_thi_thresholds_and_hysteresis();
-  test_pump_spray_cooldown_and_interlock();
+  test_pump_spray_cooldown_and_fan_coactivation();
   test_offline_automation_and_fault_safe_state();
   test_mqtt_backoff_lwt_and_no_manual_fan();
   test_config_ack_and_power_cycle_persistence();

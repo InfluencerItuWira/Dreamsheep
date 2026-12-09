@@ -1,7 +1,7 @@
 # DreamSheep ESP32 Firmware (Arduino IDE)
 
 Firmware produksi untuk sistem pemantauan dan otomasi lokal kandang **DreamSheep**:
-- **`dreamsheep_master/` (ESP32 Main):** penerima ESP-NOW dari Node 1 & Node 2, pembacaan sensor NH₃, otomasi lokal kipas & pompa (dengan hysteresis, cooldown, dan interlock ketat; **tanpa kontrol manual kipas**), penyimpanan threshold NVS, koneksi MQTT TLS `8883`, dan OTA dual-partition dengan verifikasi SHA-256 + rollback otomatis.
+- **`dreamsheep_master/` (ESP32 Main):** penerima ESP-NOW dari Node 1 & Node 2, pembacaan sensor NH₃, otomasi lokal kipas & pompa (hysteresis THI, *co-activation* kipas+pompa saat NH₃ tinggi, dan cooldown pompa; **tanpa kontrol manual kipas**), penyimpanan threshold NVS, koneksi MQTT TLS `8883`, dan OTA dual-partition dengan verifikasi SHA-256 + rollback otomatis.
 - **`dreamsheep_node_1/` & `dreamsheep_node_2/` (ESP32 Sensor Nodes):** pembacaan sensor GY-SHT31 via I2C dan pengiriman paket tervalidasi CRC-16 via ESP-NOW ke Master.
 - **`tests/`:** unit test C++17 native untuk memverifikasi seluruh logika inti sebelum flash ke board.
 
@@ -61,8 +61,8 @@ firmware/
 ### ESP32 Main
 | Komponen | GPIO | Keterangan |
 |---|---|---|
-| Relay Kipas (`fan`) | `GPIO 27` | Output kontrol kipas otomatis berbasis THI (**active-LOW**: `ON=LOW`, `OFF=HIGH`) |
-| Relay Pompa (`pump`) | `GPIO 26` | Output pompa bioaktivator (**active-LOW**: aktif hanya jika kipas `ON` dan cooldown selesai) |
+| Relay Kipas (`fan`) | `GPIO 27` | Output kontrol kipas otomatis berbasis THI & NH₃ tinggi (**active-LOW**: `ON=LOW`, `OFF=HIGH`) |
+| Relay Pompa (`pump`) | `GPIO 26` | Output pompa bioaktivator (**active-LOW**: aktif saat NH₃ tinggi & cooldown selesai, sekaligus menyalakan kipas) |
 | Sensor NH₃ (`SEN0567`) | `GPIO 34` | Input analog ADC1 12-bit (`ADC_11db`), rata-rata 10 sampel, warmup 30 detik, kurva `Rs/R0` (`0–300` ppm indikatif) |
 
 ### ESP32 Node 1 & Node 2

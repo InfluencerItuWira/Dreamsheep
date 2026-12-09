@@ -222,7 +222,7 @@ export default function AdminSettingsPage({ currentUser, onBack }) {
               />
             </label>
             <label className="space-y-1">
-              <span className="font-semibold text-[#5E6D7E]">Amonia Pompa (ppm)</span>
+              <span className="font-semibold text-[#5E6D7E]">Amonia Kipas &amp; Pompa (ppm)</span>
               <input
                 type="number"
                 step="0.5"

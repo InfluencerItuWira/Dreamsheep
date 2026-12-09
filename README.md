@@ -22,7 +22,7 @@
 
 ### Tujuan Utama
 1. **Menekan Risiko Stres Panas (*Heat Stress*):** Memantau suhu ($^\circ\text{C}$) dan kelembapan relatif ($\text{RH}\%$) dari dua titik sensor (**Node 1** & **Node 2**) untuk menghitung **Temperature-Humidity Index (THI)** dan mengaktifkan kipas termoregulatif secara otomatis.
-2. **Menekan Emisi Amonia ($\text{NH}_3$):** Memantau indikator gas $\text{NH}_3$ (DFRobot Fermion MEMS `SEN0567`) dan memicu penyemprotan larutan bioaktivator secara otomatis lengkap dengan durasi semprot, masa *cooldown*, dan pengaman *interlock*.
+2. **Menekan Emisi Amonia ($\text{NH}_3$):** Memantau indikator gas $\text{NH}_3$ (DFRobot Fermion MEMS `SEN0567`) dan mengaktifkan penyemprotan larutan bioaktivator bersama kipas sirkulasi secara otomatis lengkap dengan durasi semprot dan masa *cooldown*.
 3. **Otomasi Lokal Tahan Gangguan Internet (*Edge-First Fail-Safe*):** Seluruh keputusan keselamatan dan kendali relay berjalan langsung di **ESP32 Main** menggunakan konfigurasi tersimpan di NVS — kandang tetap aman beroperasi meski internet, cloud, atau server mati.
 4. **Pemantauan & Peringatan Dini Terintegrasi:** Menyajikan data *real-time*, histori 100 catatan terakhir (grafik, ekspor CSV, *pagination*), audit log, manajemen OTA, serta notifikasi **in-app** dan **WhatsApp** berbasis peran (*alert kandang → Peternak*, *alert sistem → Admin*).
 
@@ -46,7 +46,7 @@ flowchart LR
 ### Pembagian Lapisan
 | Lapisan | Lokasi | Tanggung Jawab Inti |
 |---|---|---|
-| **Edge Sensor Nodes** | [`firmware/dreamsheep_node_1`](firmware/dreamsheep_node_1), [`firmware/dreamsheep_node_2`](firmware/dreamsheep_node_2) | Akuisisi GY-SHT31 (`GPIO 21/22`), validasi rentang & `NaN`, *sequence* monotonik, CRC-16, kirim via ESP-NOW. |
+| **Edge Sensor Nodes** | [`firmware/dreamsheep_node_1`](firmware/dreamsheep_node_1), [`firmware/dreamsheep_node_2`](firmware/dreamsheep_node_2) | Akuisisi GY-SHT31 (`GPIO 18/19`), validasi rentang & `NaN`, *sequence* monotonik, CRC-16, kirim via ESP-NOW. |
 | **Edge Master** | [`firmware/dreamsheep_master`](firmware/dreamsheep_master) | Agregasi 2 Node (`30s` stale timeout), hitung THI, kontrol otomatis kipas (`GPIO 27`) & pompa (`GPIO 26`), NVS fallback, MQTT TLS `8883`, OTA dual-partition SHA-256 + rollback. |
 | **Broker & Worker** | [`services/bridge-worker`](services/bridge-worker) | Validasi envelope MQTT, deduplikasi `message_id`, *durable spool* anti-outage, sinkronisasi `commands`/`alerts`/`notifications`, dan pengiriman WAHA NOWEB dengan retry `1/5/15` menit. |
 | **Database & Storage** | [`supabase/migrations`](supabase/migrations) | Supabase Auth, PostgreSQL dengan Row-Level Security (RLS), Realtime telemetry, bucket privat `firmware-bins` (OTA), serta bucket `avatars` (`256×256` WebP `<= 100 KB`). |
@@ -70,8 +70,8 @@ THI = (1.8 × T + 32) - (0.55 - 0.0055 × RH) × ((1.8 × T + 32) - 58)
 | **Kritis** | $\text{THI} \ge 80$ | Stres panas kritis — memicu alert prioritas tinggi |
 
 ### 2. Kontrol Aktuator Otomatis (Tanpa Override Manual)
-- **Kipas Sirkulasi (`GPIO 27`, Mode `AUTO`):** Aktif saat `THI >= thi_fan_on`, mati saat `THI <= thi_fan_off`, dan mempertahankan state di antaranya (*hysteresis* mencegah osilasi relay).
-- **Pompa Bioaktivator (`GPIO 26`, Interlock Ketat):** Hanya menyala jika `NH3 >= ammonia_pump_on`, **kipas benar-benar `ON`**, dan masa *cooldown* telah selesai. Jika kipas `OFF`, pompa ditahan dengan status `HELD_BY_INTERLOCK`.
+- **Kipas Sirkulasi (`GPIO 27`, Active-LOW, Mode `AUTO`):** Aktif saat `THI >= thi_fan_on` (hysteresis mati saat `THI <= thi_fan_off`) **atau** saat `NH3 >= ammonia_pump_on` / pompa sedang menyemprot.
+- **Pompa Bioaktivator (`GPIO 26`, Active-LOW):** Aktif menyemprot saat `NH3 >= ammonia_pump_on` dan masa *cooldown* telah selesai, sekaligus menyalakan kipas secara bersamaan (*co-activation* tanpa menahan pompa saat THI rendah).
 - **Sensor Fault Safe-State:** Jika kedua Node stale (>30 detik) atau tidak valid (`FAULT`), kipas otomatis masuk ke *safe state* **`ON`** dan pompa **`OFF`**.
 
 ### 3. Routing Alert WhatsApp Berbasis Peran
@@ -96,7 +96,7 @@ Dreamsheep/
 │   ├── dreamsheep_master/             # Sketch ESP32 Main + core logic + NVS + OTA
 │   ├── dreamsheep_node_1/             # Sketch ESP32 Node 1 (SHT31)
 │   ├── dreamsheep_node_2/             # Sketch ESP32 Node 2 (SHT31)
-│   └── tests/                         # Unit test C++17 native (9 test suites)
+│   └── tests/                         # Unit test C++17 native (10 test suites)
 ├── supabase/
 │   └── migrations/                    # Skema PostgreSQL, RLS, Storage, dan RPC
 ├── tests/

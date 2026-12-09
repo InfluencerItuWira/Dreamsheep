@@ -21,13 +21,20 @@ function profile(row) {
   };
 }
 
+function normalizePumpState(rawPumpState) {
+  if (rawPumpState === true || rawPumpState === "ON") return "ON";
+  if (rawPumpState === "COOLDOWN") return "COOLDOWN";
+  return "OFF";
+}
+
 function snapshot(row) {
   const p = row?.payload || {};
   const temperature = Number(row?.temperature_c ?? p.temperature_c ?? 0);
   const humidity = Number(row?.humidity_percent ?? p.humidity_percent ?? 0);
   const thi = Number(row?.thi ?? p.thi ?? 0);
   const fanOn = Boolean(row?.fan_state ?? p.fan_state);
-  return { recordedAt: row?.recorded_at || new Date().toISOString(), isDeviceOnline: true, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: "ONLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: "ONLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState: Boolean(row?.pump_state ?? p.pump_state) ? "ON" : "OFF", pumpHeldReason: "" }, series24h: [] };
+  const pumpState = normalizePumpState(p.pump_state ?? row?.pump_state);
+  return { recordedAt: row?.recorded_at || new Date().toISOString(), isDeviceOnline: true, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: "ONLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: "ONLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState }, series24h: [] };
 }
 
 export function createSupabaseDreamsheepServices() {

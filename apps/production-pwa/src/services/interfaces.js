@@ -37,9 +37,8 @@
  * @property {{ node1: NodeReading, node2: NodeReading }} nodes
  * @property {{
  *   fanOn: boolean,
- *   fanMode: 'AUTO' | 'MANUAL_OFF',
- *   pumpState: 'OFF' | 'ON' | 'COOLDOWN' | 'HELD_BY_INTERLOCK' | 'FAULT',
- *   pumpHeldReason?: string
+ *   fanMode: 'AUTO',
+ *   pumpState: 'OFF' | 'ON' | 'COOLDOWN' | 'FAULT'
  * }} actuators
  * @property {Array<{ time: string, temperature: number, humidity: number, ammonia: number, thi: number, node1Temp: number, node2Temp: number, node1Hum: number, node2Hum: number, node1Thi: number, node2Thi: number, fanOn: boolean, pumpOn: boolean }>} series24h
  */

@@ -4,7 +4,7 @@ Frontend Progressive Web App (PWA) untuk pemantauan kandang domba berbasis React
 
 ## Fitur Utama
 
-- **Dashboard Pemantauan Real-Time:** Status sensor suhu & kelembapan per node (`Node 1` & `Node 2`), grafik tren historis, serta status aktuator kipas & pompa interlock yang berjalan otomatis oleh ESP32 Master.
+- **Dashboard Pemantauan Real-Time:** Status sensor suhu & kelembapan per node (`Node 1` & `Node 2`), grafik tren historis, serta status aktuator kipas & pompa yang berjalan otomatis oleh ESP32 Master.
 - **Histori & Notifikasi:** Tabel data historis dengan paginasi 10 baris per halaman serta riwayat peringatan suhu kritis.
 - **Manajemen Profil & Avatar:** Mendukung pembaruan nama tampilan, unggah avatar foto terkompresi (sinkron lintas perangkat via Supabase Storage bucket `avatars`), serta normalisasi login menggunakan username atau email (`T309`).
 - **Panel Admin & RBAC:** Pengaturan ambang batas suhu (`TEMP_LOW`, `TEMP_HIGH`), status kesehatan bridge/device, dan manajemen rilis OTA khusus peran `admin`.
