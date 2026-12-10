@@ -44,10 +44,34 @@ function AppFlow() {
   }, [authService]);
 
   useEffect(() => {
-    if (user) {
-      monitoringService.getNotifications().then(setNotifications);
-    }
-  }, [user, monitoringService]);
+    if (!user) return undefined;
+    let active = true;
+    const refreshNotifications = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      monitoringService
+        .getNotifications()
+        .then((items) => {
+          if (active) setNotifications(items);
+        })
+        .catch(() => {});
+    };
+
+    refreshNotifications();
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      refreshNotifications();
+    }, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshNotifications();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [user, subPage, monitoringService]);
 
   const handleSplashFinish = () => {
     if (user) {

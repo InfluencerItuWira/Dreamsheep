@@ -50,6 +50,8 @@ dist-ssr
 .vercel
 .oracle-worker.key
 /firmware/PROVISIONING_CREDENTIALS.local.md
+/firmware/dreamsheep_credential_test/
+/firmware/*.zip
 
 
 # unwanted docs

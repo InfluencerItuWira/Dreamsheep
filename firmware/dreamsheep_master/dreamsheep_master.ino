@@ -37,6 +37,7 @@
 #include <esp_idf_version.h>
 #include <esp_now.h>
 #include <esp_ota_ops.h>
+#include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_wifi.h>
 #include <time.h>
@@ -64,12 +65,25 @@ uint64_t g_last_control_ms = 0;
 uint64_t g_last_telemetry_ms = 0;
 uint64_t g_last_status_ms = 0;
 uint64_t g_next_mqtt_attempt_ms = 0;
-uint32_t g_msg_counter = 0;
 
-String make_message_id(const char* prefix) {
-  ++g_msg_counter;
-  char buf[48];
-  std::snprintf(buf, sizeof(buf), "%s-%lu-%lu", prefix, static_cast<unsigned long>(millis()), static_cast<unsigned long>(g_msg_counter));
+/** Generates an RFC-4122 UUIDv4 string required by Supabase `public.telemetry.message_id uuid`. */
+String make_message_id(const char* /*prefix*/) {
+  uint8_t b[16];
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t r = esp_random();
+    b[i * 4 + 0] = static_cast<uint8_t>((r >> 24) & 0xFF);
+    b[i * 4 + 1] = static_cast<uint8_t>((r >> 16) & 0xFF);
+    b[i * 4 + 2] = static_cast<uint8_t>((r >> 8) & 0xFF);
+    b[i * 4 + 3] = static_cast<uint8_t>(r & 0xFF);
+  }
+  b[6] = static_cast<uint8_t>((b[6] & 0x0F) | 0x40);
+  b[8] = static_cast<uint8_t>((b[8] & 0x3F) | 0x80);
+  char buf[37];
+  std::snprintf(
+      buf, sizeof(buf),
+      "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+      b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+      b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
   return String(buf);
 }
 

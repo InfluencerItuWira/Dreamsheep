@@ -14,7 +14,37 @@ export default function HistoryPage() {
 
   useEffect(() => {
     setPage(1);
-    monitoringService.getHistory({ node: nodeFilter }).then(setRows);
+  }, [nodeFilter]);
+
+  useEffect(() => {
+    let active = true;
+    const loadHistory = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      monitoringService
+        .getHistory({ node: nodeFilter })
+        .then((data) => {
+          if (active) setRows(data);
+        })
+        .catch(() => {});
+    };
+
+    loadHistory();
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      loadHistory();
+    }, 10_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") loadHistory();
+    };
+    window.addEventListener("online", loadHistory);
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("online", loadHistory);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [monitoringService, nodeFilter]);
 
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));

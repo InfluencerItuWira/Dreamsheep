@@ -39,8 +39,48 @@ function normalizePumpState(rawPumpState) {
 
 const CACHE_KEY_SNAPSHOT = "dreamsheep_last_snapshot_v1";
 
+/** Memformat timestamp ISO menjadi label jam WIB (`HH:mm`) untuk titik grafik 24 jam. */
+function formatWibTimeLabel(iso) {
+  const ms = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms)) return "--:--";
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .format(new Date(ms))
+    .replace(".", ":");
+}
+
+/** Mengonversi satu baris `public.telemetry` menjadi titik seri grafik `series24h`. */
+function toSeriesPoint(row) {
+  const p = row?.payload || {};
+  const temperature = Number(row?.temperature_c ?? p.temperature_c ?? 0);
+  const humidity = Number(row?.humidity_percent ?? p.humidity_percent ?? 0);
+  const thi = Number(row?.thi ?? p.thi ?? 0);
+  const ammonia = Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0);
+  const fanOn = Boolean(row?.fan_state ?? p.fan_state);
+  const pumpOn = normalizePumpState(p.pump_state ?? row?.pump_state) === "ON";
+  return {
+    time: formatWibTimeLabel(row?.recorded_at),
+    temperature,
+    humidity,
+    ammonia,
+    thi,
+    node1Temp: temperature,
+    node2Temp: temperature,
+    node1Hum: humidity,
+    node2Hum: humidity,
+    node1Thi: thi,
+    node2Thi: thi,
+    fanOn,
+    pumpOn,
+  };
+}
+
 /** Mengonversi record `public.telemetry` menjadi `TelemetrySnapshot` terstandar dengan evaluasi kesegaran 120 detik. */
-function snapshot(row) {
+function snapshot(row, series24h = []) {
   const p = row?.payload || {};
   const recordedAt = row?.recorded_at || "";
   const recordedMs = recordedAt ? Date.parse(recordedAt) : NaN;
@@ -50,7 +90,7 @@ function snapshot(row) {
   const thi = Number(row?.thi ?? p.thi ?? 0);
   const fanOn = Boolean(row?.fan_state ?? p.fan_state);
   const pumpState = normalizePumpState(p.pump_state ?? row?.pump_state);
-  return { recordedAt, isDeviceOnline, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState }, series24h: [] };
+  return { recordedAt, isDeviceOnline, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState }, series24h };
 }
 
 function readCachedSnapshot() {
@@ -64,6 +104,10 @@ function readCachedSnapshot() {
 
 function writeCachedSnapshot(next) {
   try {
+    if (!next) {
+      localStorage.removeItem(CACHE_KEY_SNAPSHOT);
+      return;
+    }
     localStorage.setItem(CACHE_KEY_SNAPSHOT, JSON.stringify(next));
   } catch {
     // Ignore storage quota errors
@@ -80,9 +124,73 @@ export function createSupabaseDreamsheepServices() {
   const listeners = new Set();
   let currentUser = null;
   const monitoringService = {
-    async refresh() { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(1).maybeSingle(); if (error) throw error; if (data) { cached = snapshot(data); writeCachedSnapshot(cached); listeners.forEach((listener) => listener(cached)); } return cached; },
-    subscribeTelemetry(listener) { listeners.add(listener); this.refresh().catch(() => {}); const channel = client.channel("dreamsheep-telemetry").on("postgres_changes", { event: "INSERT", schema: "public", table: "telemetry", filter: "device_id=eq.master-01" }, (payload) => { cached = snapshot(payload.new); writeCachedSnapshot(cached); listeners.forEach((item) => item(cached)); }).subscribe(); return () => { listeners.delete(listener); client.removeChannel(channel); }; },
-    getCachedSnapshot() { cached ||= readCachedSnapshot(); return cached; },
+    async refresh() {
+      const { data, error } = await client
+        .from("telemetry")
+        .select("*")
+        .eq("device_id", "master-01")
+        .order("recorded_at", { ascending: false })
+        .limit(24);
+      if (error) throw error;
+      if (!data || data.length === 0) {
+        cached = null;
+        writeCachedSnapshot(null);
+        listeners.forEach((listener) => listener(null));
+        return null;
+      }
+      const series24h = [...data].reverse().map(toSeriesPoint);
+      cached = snapshot(data[0], series24h);
+      writeCachedSnapshot(cached);
+      listeners.forEach((listener) => listener(cached));
+      return cached;
+    },
+    subscribeTelemetry(listener) {
+      listeners.add(listener);
+      const safeRefresh = () => {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        this.refresh().catch(() => {});
+      };
+      safeRefresh();
+
+      const channel = client
+        .channel("dreamsheep-telemetry")
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "telemetry", filter: "device_id=eq.master-01" },
+          () => safeRefresh()
+        )
+        .subscribe();
+
+      const pollTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        safeRefresh();
+      }, 10_000);
+
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "visible") safeRefresh();
+      };
+      if (typeof window !== "undefined") {
+        window.addEventListener("online", safeRefresh);
+        window.addEventListener("focus", safeRefresh);
+      }
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibilityChange);
+      }
+
+      return () => {
+        listeners.delete(listener);
+        clearInterval(pollTimer);
+        if (typeof window !== "undefined") {
+          window.removeEventListener("online", safeRefresh);
+          window.removeEventListener("focus", safeRefresh);
+        }
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", onVisibilityChange);
+        }
+        client.removeChannel(channel);
+      };
+    },
+    getCachedSnapshot() { return cached; },
     async getHistory({ node = "all" } = {}) { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(100); if (error) throw error; return (data || []).map((row, id) => ({ id, time: row.recorded_at, nodeLabel: node === "all" ? "Agregasi" : node === "node1" ? "Node 1" : "Node 2", temperature: row.temperature_c, humidity: row.humidity_percent, thi: row.thi, ammonia: row.ammonia_indicator, fanOn: row.fan_state, pumpOn: row.pump_state })); },
     async getNotifications() { if (!currentUser) return []; const { data, error } = await client.from("notifications").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }); if (error) throw error; return (data || []).map((row) => ({ id: row.id, title: row.title, body: row.body, isRead: Boolean(row.read_at), createdAt: row.created_at })); },
     async markNotificationRead(id) { const { error } = await client.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).eq("user_id", currentUser?.id); if (error) throw error; },
