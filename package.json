@@ -7,16 +7,18 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:contract": "node tests/contract/production-schema-contract.test.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
-    "firebase": "^13.3.0",
+    "firebase": "^13.4.0",
     "lucide-react": "^1.60.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.4",
     "recharts": "^3.10.1",
+    "supabase": "^3.5.0",
     "tailwindcss": "^4.3.3"
   },
   "devDependencies": {

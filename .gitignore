@@ -22,3 +22,42 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Prototype-only code and artifacts
+# Production PRs must not include prototype implementation.
+/apps/prototype-web/
+/services/prototype-api/
+/backend/
+/src/
+
+# Local tooling, temp state, and build artifacts
+/.gemini/
+/skills/
+/markitdown/
+/dreamsheep-pwa-frontend/
+/supabase/.temp/
+/services/bridge-worker/data/
+/firmware/**/build/
+/docs/ops/
+/docs/evaluations/
+/apps/production-pwa/DESIGN_WORKFLOW.md
+
+# Secrets & environment files (keep safe *.example templates tracked)
+.env*
+!.env.example
+!.env.local.example
+.env.smoke.local
+.vercel
+.oracle-worker.key
+/firmware/PROVISIONING_CREDENTIALS.local.md
+/firmware/dreamsheep_credential_test/
+/firmware/*.zip
+
+
+# unwanted docs
+docs/decisions/
+docs/evaluations/
+docs/architecture/
+prd.md
+docs/ops/
+tickets/
