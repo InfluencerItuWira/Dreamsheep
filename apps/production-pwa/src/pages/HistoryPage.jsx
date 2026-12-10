@@ -32,7 +32,7 @@ export default function HistoryPage() {
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       loadHistory();
-    }, 10_000);
+    }, 60_000);
     const onVisible = () => {
       if (document.visibilityState === "visible") loadHistory();
     };

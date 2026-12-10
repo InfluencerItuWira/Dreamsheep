@@ -2,7 +2,8 @@ import { Thermometer } from "lucide-react";
 
 /**
  * Kartu ringkasan kondisi agregasi kandang di bagian atas Dashboard.
- * Menampilkan `"--"` dan `"Belum Ada Data"` ketika telemetri belum tersedia (tanpa nilai dummy).
+ * Menampilkan `"--"` dan `"Belum Ada Data"` ketika telemetri belum tersedia (tanpa nilai dummy),
+ * serta menandai status 4 tingkat (`Normal`, `Waspada`, `Bahaya`, `Darurat`).
  *
  * @param {{ temperature?: number | null, humidity?: number | null, ammonia?: number | null, barnStatus?: string }} props
  */
@@ -13,13 +14,15 @@ export default function HeroSummaryCard({
   barnStatus = "Belum Ada Data",
 }) {
   const statusColorClass =
-    barnStatus === "Kritis"
+    barnStatus === "Darurat"
       ? "text-rose-300"
-      : barnStatus === "Waspada"
-        ? "text-amber-200"
-        : barnStatus === "Normal"
-          ? "text-[#6EE787]"
-          : "text-white/75";
+      : barnStatus === "Bahaya"
+        ? "text-orange-300"
+        : barnStatus === "Waspada"
+          ? "text-amber-200"
+          : barnStatus === "Normal"
+            ? "text-[#6EE787]"
+            : "text-white/75";
 
   const tempLabel = Number.isFinite(temperature) ? `${temperature.toFixed(1)}°C` : "--";
   const humidityLabel = Number.isFinite(humidity) ? `${humidity}%` : "--";

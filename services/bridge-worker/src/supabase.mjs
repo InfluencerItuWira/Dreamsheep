@@ -34,6 +34,29 @@ export function createSupabasePersistence({ url, serviceRoleKey, fetchImpl = fet
   };
 }
 
+/** Menulis batch baris histori ke `public.telemetry` secara idempoten (`on_conflict=message_id`). */
+export function createSupabaseHistoryWriter({ url, serviceRoleKey, fetchImpl = fetch }) {
+  if (!url || !serviceRoleKey) throw new Error("Supabase history writer requires url and serviceRoleKey");
+  const baseUrl = url.replace(/\/$/, "");
+  return async (rows) => {
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    const response = await fetchImpl(`${baseUrl}/rest/v1/telemetry?on_conflict=message_id`, {
+      method: "POST",
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=ignore-duplicates,return=minimal",
+      },
+      body: JSON.stringify(rows),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Supabase history write failed: ${response.status}${detail ? ` ${detail}` : ""}`);
+    }
+  };
+}
+
 const DEFAULT_THRESHOLDS = { thi_fan_on: 75, thi_fan_off: 72, ammonia_pump_on: 25, alert_cooldown_min: 15 };
 
 /** Creates Supabase REST helper for devices, commands, thresholds, alerts, and notifications. */

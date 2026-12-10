@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createFirebaseAuthClient,
+  createFirebaseHistorySync,
   createFirebaseToMqttBridge,
   deterministicMessageId,
+  transformFirebaseHistoryEntry,
   transformFirebaseSnapshot,
 } from "../src/firebase-bridge.mjs";
 import { validateEnvelope } from "../src/worker.mjs";
@@ -235,4 +237,126 @@ test("auth client signs up anonymously, refreshes expiring token, and retries 40
   assert.equal(res.published, true);
   assert.equal(published.length, 1);
   assert.ok(rtdbAttempts >= 4); // 2 failed with id-initial (401), then 2 succeeded with id-refreshed
+});
+
+test("transformFirebaseHistoryEntry transforms real Firebase History record and handles fallbacks", () => {
+  const realEntry = {
+    amonia_ppm: 5.27693,
+    amonia_raw: 1091,
+    kipas: "MENYALA",
+    nodes: {
+      Node1: { kelembapan: 86.95, status: "ONLINE", suhu: 29.75, thi: 83.54682 },
+      Node2: { kelembapan: 82.45, status: "ONLINE", suhu: 30.35, thi: 83.83077 },
+    },
+    pompa: "MATI",
+    status_amonia: "AMAN",
+    thi_max: 83.83077,
+    timestamp: "2026-12-10 17:38:24",
+    timestamp_server: 1796899104751,
+    tipe_log: "HEARTBEAT_AMAN",
+    voltase_nh3: 0.87919,
+  };
+
+  const row = transformFirebaseHistoryEntry("-P8UX5UiaBeoJMrZvzOn", realEntry, "master-01");
+  assert.ok(row);
+  assert.equal(row.device_id, "master-01");
+  assert.match(row.message_id, UUID_V5_RE);
+  assert.equal(row.recorded_at, new Date(1796899104751).toISOString());
+  assert.equal(row.temperature_c, 30.05);
+  assert.equal(row.humidity_percent, 84.7);
+  assert.equal(row.thi, 83.69);
+  assert.equal(row.ammonia_indicator, 5.28);
+  assert.equal(row.fan_state, true);
+  assert.equal(row.pump_state, false);
+  assert.equal(row.payload.source, "firebase-history");
+  assert.equal(row.payload.log_type, "HEARTBEAT_AMAN");
+  assert.equal(row.payload.firebase_key, "-P8UX5UiaBeoJMrZvzOn");
+
+  // Deterministic per pushKey
+  const rowAgain = transformFirebaseHistoryEntry("-P8UX5UiaBeoJMrZvzOn", realEntry, "master-01");
+  const rowOtherKey = transformFirebaseHistoryEntry("-P8UX5UiaBeoJMrZvzOo", realEntry, "master-01");
+  assert.equal(row.message_id, rowAgain.message_id);
+  assert.notEqual(row.message_id, rowOtherKey.message_id);
+
+  // "Waktu Gagal Didapat" with valid timestamp_server still succeeds
+  const rowWithBrokenText = transformFirebaseHistoryEntry("-P8UU3s", {
+    ...realEntry,
+    timestamp: "Waktu Gagal Didapat",
+    timestamp_server: 1796898311705,
+  });
+  assert.equal(rowWithBrokenText.recorded_at, new Date(1796898311705).toISOString());
+
+  // Missing timestamp_server falls back to WIB timestamp
+  const { timestamp_server: _omitted, ...wibOnly } = realEntry;
+  const rowWib = transformFirebaseHistoryEntry("-P8Wib", wibOnly);
+  assert.equal(rowWib.recorded_at, "2026-12-10T10:38:24.000Z");
+
+  // Missing both timestamps returns null
+  assert.equal(transformFirebaseHistoryEntry("-P8None", { ...wibOnly, timestamp: "Waktu Gagal Didapat" }), null);
+
+  // Both nodes offline marks sensor_fault: true and nulls sensor metrics
+  const offlineRow = transformFirebaseHistoryEntry("-P8Off", {
+    ...realEntry,
+    nodes: { Node1: { status: "TERPUTUS" }, Node2: { status: "TERPUTUS" } },
+  });
+  assert.equal(offlineRow.payload.sensor_fault, true);
+  assert.equal(offlineRow.temperature_c, null);
+  assert.equal(offlineRow.humidity_percent, null);
+  assert.equal(offlineRow.thi, null);
+});
+
+test("createFirebaseHistorySync fetches bounded initial and incremental windows and retries 401", async () => {
+  const urls = [];
+  const persistedBatches = [];
+  let authorizedAfterRetry = false;
+
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    if (url.includes("identitytoolkit.googleapis.com")) {
+      return { ok: true, status: 200, json: async () => ({ idToken: authorizedAfterRetry ? "tok-2" : "tok-1", refreshToken: "", expiresIn: "3600" }) };
+    }
+    if (url.includes("/History.json")) {
+      if (url.includes("auth=tok-1")) {
+        authorizedAfterRetry = true;
+        return { ok: false, status: 401, json: async () => ({ error: "Unauthorized" }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          "-P1": {
+            timestamp_server: 1796899104751,
+            amonia_ppm: 5.1,
+            kipas: "MENYALA",
+            pompa: "MATI",
+            status_amonia: "AMAN",
+            tipe_log: "HEARTBEAT_AMAN",
+            nodes: { Node1: { status: "ONLINE", suhu: 29.5, kelembapan: 80.0, thi: 82.0 } },
+          },
+        }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const sync = createFirebaseHistorySync({
+    databaseUrl: "https://example-rtdb.firebaseio.com",
+    apiKey: "secret-key",
+    initialLimit: 1000,
+    incrementalLimit: 20,
+    fetchImpl,
+    persistRows: async (rows) => persistedBatches.push(rows),
+  });
+
+  const first = await sync.syncOnce();
+  assert.equal(first.synced, 1);
+  assert.ok(urls.some((u) => u.includes("orderBy=%22%24key%22&limitToLast=1000")));
+  assert.equal(persistedBatches.length, 1);
+  assert.equal(persistedBatches[0][0].payload.source, "firebase-history");
+
+  const second = await sync.syncOnce();
+  assert.equal(second.synced, 1);
+  assert.ok(urls.some((u) => u.includes("orderBy=%22%24key%22&limitToLast=20")));
+  assert.equal(sync.getStatus().initialBackfillDone, true);
+  assert.equal(sync.getStatus().syncedCount, 2);
 });

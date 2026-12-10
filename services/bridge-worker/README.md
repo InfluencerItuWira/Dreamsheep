@@ -53,7 +53,7 @@ The local worker exposes an unauthenticated command endpoint for smoke testing o
 
 ## Optional Firebase RTDB -> MQTT Bridge
 
-Set these optional environment variables in `.env` when an existing field ESP32 pushes snapshots to Firebase RTDB (`/Dream-Sheep/Master` and `/Dream-Sheep/Nodes`) and must be bridged without reflashing:
+Set these optional environment variables in `.env` when an existing field ESP32 pushes snapshots to Firebase RTDB (`/Dream-Sheep/Master`, `/Dream-Sheep/Nodes`, and `/Dream-Sheep/History`) and must be bridged without reflashing:
 
 ```text
 FIREBASE_BRIDGE_ENABLED=true
@@ -61,7 +61,9 @@ FIREBASE_DATABASE_URL=https://YOUR_RTDB.firebasedatabase.app
 FIREBASE_API_KEY=server-only-firebase-web-api-key
 FIREBASE_ROOT_PATH=/Dream-Sheep
 FIREBASE_DEVICE_ID=master-01
-FIREBASE_POLL_INTERVAL_MS=10000
+FIREBASE_POLL_INTERVAL_MS=30000
+FIREBASE_HISTORY_ENABLED=true
+FIREBASE_HISTORY_POLL_INTERVAL_MS=60000
 ```
 
-Never expose `SUPABASE_SERVICE_ROLE_KEY` or Firebase credentials to frontend or commit `.env`.
+Realtime polling defaults to 30 seconds (`FIREBASE_POLL_INTERVAL_MS`), while bounded `/History` synchronization defaults to 60 seconds (`FIREBASE_HISTORY_POLL_INTERVAL_MS`) and writes directly to Supabase with `payload.source = "firebase-history"` without triggering MQTT/WAHA alerts. Never expose `SUPABASE_SERVICE_ROLE_KEY` or Firebase credentials to frontend or commit `.env`.

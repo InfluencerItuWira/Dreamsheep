@@ -5,6 +5,7 @@
  */
 import { supabase } from "./client";
 import { compressAvatarFile } from "../../utils/avatarImage";
+import { ammoniaLevel, computeBarnStatus, thiLevel } from "../../utils/barnStatus";
 
 function requireClient() {
   if (!supabase) throw new Error("Supabase belum dikonfigurasi. Isi VITE_SUPABASE_URL dan VITE_SUPABASE_PUBLISHABLE_KEY.");
@@ -96,16 +97,24 @@ function snapshot(row, series24h = []) {
   const recordedAt = row?.recorded_at || "";
   const recordedMs = recordedAt ? Date.parse(recordedAt) : NaN;
   const isDeviceOnline = Number.isFinite(recordedMs) && Date.now() - recordedMs <= 120_000;
+  const rawThi = finiteOr(row?.thi ?? p.thi, null);
+  const rawAmmonia = finiteOr(row?.ammonia_indicator ?? p.ammonia_indicator, null);
   const temperature = finiteOr(row?.temperature_c ?? p.temperature_c, 0);
   const humidity = finiteOr(row?.humidity_percent ?? p.humidity_percent, 0);
-  const thi = finiteOr(row?.thi ?? p.thi, 0);
+  const thi = rawThi ?? 0;
+  const ammonia = rawAmmonia ?? 0;
   const fanOn = Boolean(row?.fan_state ?? p.fan_state);
   const pumpState = normalizePumpState(p.pump_state ?? row?.pump_state);
+  const ammoniaStatus = p.ammonia_status ?? null;
   return {
     recordedAt,
     isDeviceOnline,
-    barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal",
-    aggregated: { temperature, humidity, ammonia: finiteOr(row?.ammonia_indicator ?? p.ammonia_indicator, 0), thi },
+    barnStatus: computeBarnStatus({ thi: rawThi, ammonia: rawAmmonia, ammoniaStatus }),
+    levels: {
+      thi: thiLevel(rawThi),
+      ammonia: ammoniaLevel(rawAmmonia, ammoniaStatus),
+    },
+    aggregated: { temperature, humidity, ammonia, thi },
     nodes: {
       node1: {
         nodeId: "node-01",
@@ -161,21 +170,66 @@ export function createSupabaseDreamsheepServices() {
   let currentUser = null;
   const monitoringService = {
     async refresh() {
-      const { data, error } = await client
+      let latestRow = null;
+      let fallbackRows = null;
+
+      const { data: rtData, error: rtError } = await client
         .from("telemetry")
         .select("*")
         .eq("device_id", "master-01")
+        .or("payload->>source.is.null,payload->>source.neq.firebase-history")
         .order("recorded_at", { ascending: false })
-        .limit(24);
-      if (error) throw error;
-      if (!data || data.length === 0) {
+        .limit(1);
+
+      if (rtError) {
+        const { data: recentData, error: recentError } = await client
+          .from("telemetry")
+          .select("*")
+          .eq("device_id", "master-01")
+          .order("recorded_at", { ascending: false })
+          .limit(24);
+        if (recentError) throw recentError;
+        fallbackRows = (recentData || []).filter((r) => r.payload?.source !== "firebase-history");
+        latestRow = fallbackRows[0] || null;
+      } else {
+        latestRow = rtData?.[0] || null;
+      }
+
+      if (!latestRow) {
         cached = null;
         writeCachedSnapshot(null);
         listeners.forEach((listener) => listener(null));
         return null;
       }
-      const series24h = [...data].reverse().map(toSeriesPoint);
-      cached = snapshot(data[0], series24h);
+
+      const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { data: histRows } = await client
+        .from("telemetry")
+        .select("*")
+        .eq("device_id", "master-01")
+        .eq("payload->>source", "firebase-history")
+        .gte("recorded_at", sinceIso)
+        .order("recorded_at", { ascending: true })
+        .limit(300);
+
+      let seriesRows = Array.isArray(histRows) && histRows.length > 0 ? histRows : null;
+      if (!seriesRows) {
+        if (fallbackRows) {
+          seriesRows = [...fallbackRows].reverse();
+        } else {
+          const { data: rtSeries } = await client
+            .from("telemetry")
+            .select("*")
+            .eq("device_id", "master-01")
+            .or("payload->>source.is.null,payload->>source.neq.firebase-history")
+            .order("recorded_at", { ascending: false })
+            .limit(24);
+          seriesRows = rtSeries ? [...rtSeries].reverse() : [latestRow];
+        }
+      }
+
+      const series24h = seriesRows.map(toSeriesPoint);
+      cached = snapshot(latestRow, series24h);
       writeCachedSnapshot(cached);
       listeners.forEach((listener) => listener(cached));
       return cached;
@@ -228,13 +282,20 @@ export function createSupabaseDreamsheepServices() {
     },
     getCachedSnapshot() { return cached; },
     async getHistory({ node = "all" } = {}) {
-      const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(100);
+      const { data, error } = await client
+        .from("telemetry")
+        .select("*")
+        .eq("device_id", "master-01")
+        .eq("payload->>source", "firebase-history")
+        .order("recorded_at", { ascending: false })
+        .limit(500);
       if (error) throw error;
       return (data || []).map((row, id) => {
         const nodeData = node === "node1" || node === "node2" ? row.payload?.nodes?.[node] : null;
         return {
           id,
           time: row.recorded_at,
+          logType: row.payload?.log_type ?? null,
           nodeLabel: node === "all" ? "Agregasi" : node === "node1" ? "Node 1" : "Node 2",
           temperature: finiteOr(nodeData?.temperature_c, row.temperature_c),
           humidity: finiteOr(nodeData?.humidity_percent, row.humidity_percent),

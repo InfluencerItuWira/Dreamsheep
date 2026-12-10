@@ -9,7 +9,9 @@
 import { createHash } from "node:crypto";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 8_000;
+const HISTORY_HTTP_TIMEOUT_MS = 15_000;
 const TOKEN_REFRESH_MARGIN_MS = 300_000;
+const HISTORY_CHUNK_SIZE = 200;
 
 /** Memvalidasi angka terbatas (menolak null, string kosong, boolean, NaN, Infinity). */
 function toFiniteNumber(value) {
@@ -32,18 +34,26 @@ export function computeThi(tempC, humidityPercent) {
 }
 
 /**
- * Menghasilkan UUID deterministik RFC-4122 (versi 5) dari `deviceId` dan `lastUpdateMs`
+ * Menghasilkan UUID deterministik RFC-4122 (versi 5) dari string seed apa pun
  * agar kolom `public.telemetry.message_id uuid unique` melakukan deduplikasi otomatis.
  */
-export function deterministicMessageId(deviceId, lastUpdateMs) {
+export function uuidFromSeed(seed) {
   const digest = createHash("sha256")
-    .update(`dreamsheep-firebase-rtdb:${deviceId}:${lastUpdateMs}`)
+    .update(String(seed))
     .digest();
   const bytes = Uint8Array.from(digest.subarray(0, 16));
   bytes[6] = (bytes[6] & 0x0f) | 0x50;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = Buffer.from(bytes).toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Menghasilkan UUID deterministik RFC-4122 (versi 5) dari `deviceId` dan `lastUpdateMs`
+ * agar kolom `public.telemetry.message_id uuid unique` melakukan deduplikasi otomatis.
+ */
+export function deterministicMessageId(deviceId, lastUpdateMs) {
+  return uuidFromSeed(`dreamsheep-firebase-rtdb:${deviceId}:${lastUpdateMs}`);
 }
 
 function parseFirebaseNode(raw) {
@@ -70,6 +80,49 @@ function averageField(items, field) {
   return round2(sum / values.length);
 }
 
+function aggregateNodesAndAmmonia(rawNode1, rawNode2, ammoniaStatus, ammoniaPpm) {
+  const parsed1 = parseFirebaseNode(rawNode1);
+  const parsed2 = parseFirebaseNode(rawNode2);
+  const usableNodes = [parsed1, parsed2].filter((entry) => entry.usable).map((entry) => entry.data);
+
+  const sensor_fault = usableNodes.length === 0;
+  const temperature_c = sensor_fault ? null : averageField(usableNodes, "temperature_c");
+  const humidity_percent = sensor_fault ? null : averageField(usableNodes, "humidity_percent");
+  const thi = sensor_fault ? null : averageField(usableNodes, "thi");
+
+  let ammonia_indicator = null;
+  if (ammoniaStatus === "PEMANASAN") {
+    ammonia_indicator = 0;
+  } else {
+    const ppm = toFiniteNumber(ammoniaPpm);
+    if (ppm !== null) {
+      ammonia_indicator = round2(Math.max(0, ppm));
+    }
+  }
+
+  return {
+    node1: parsed1.data,
+    node2: parsed2.data,
+    sensor_fault,
+    temperature_c,
+    humidity_percent,
+    thi,
+    ammonia_indicator,
+  };
+}
+
+function parseHistoryTimestampMs(entry) {
+  const serverMs = toFiniteNumber(entry?.timestamp_server);
+  if (serverMs !== null && serverMs > 0) {
+    return Math.trunc(serverMs);
+  }
+  const raw = typeof entry?.timestamp === "string" ? entry.timestamp.trim() : "";
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/.exec(raw);
+  if (!match) return null;
+  const parsedMs = Date.parse(`${match[1]}T${match[2]}+07:00`);
+  return Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : null;
+}
+
 /**
  * Mengonversi payload Firebase RTDB (`Master` + `Nodes`) menjadi amplop telemetri MQTT v1.
  * Mengembalikan `null` jika `Master.LastUpdate` belum tersedia atau tidak valid.
@@ -80,25 +133,7 @@ export function transformFirebaseSnapshot({ master, nodes, deviceId = "master-01
   if (rawLastUpdate === null || rawLastUpdate <= 0) return null;
   const lastUpdateMs = Math.trunc(rawLastUpdate);
 
-  const parsed1 = parseFirebaseNode(nodes?.Node1);
-  const parsed2 = parseFirebaseNode(nodes?.Node2);
-  const usableNodes = [parsed1, parsed2].filter((entry) => entry.usable).map((entry) => entry.data);
-
-  const sensor_fault = usableNodes.length === 0;
-  const temperature_c = sensor_fault ? null : averageField(usableNodes, "temperature_c");
-  const humidity_percent = sensor_fault ? null : averageField(usableNodes, "humidity_percent");
-  const thi = sensor_fault ? null : averageField(usableNodes, "thi");
-
-  let ammonia_indicator = null;
-  if (master.Status_Amonia === "PEMANASAN") {
-    ammonia_indicator = 0;
-  } else {
-    const ppm = toFiniteNumber(master.Amonia_PPM);
-    if (ppm !== null) {
-      ammonia_indicator = round2(Math.max(0, ppm));
-    }
-  }
-
+  const agg = aggregateNodesAndAmmonia(nodes?.Node1, nodes?.Node2, master.Status_Amonia, master.Amonia_PPM);
   const fan_state = master.Status_Kipas === "MENYALA";
   const pump_state = master.Status_Pompa === "MENYALA" ? "ON" : "OFF";
 
@@ -111,19 +146,75 @@ export function transformFirebaseSnapshot({ master, nodes, deviceId = "master-01
     payload: {
       sequence: Number.isInteger(sequence) && sequence >= 0 ? sequence : 0,
       source: "firebase-rtdb",
-      temperature_c,
-      humidity_percent,
-      thi,
-      ammonia_indicator,
+      temperature_c: agg.temperature_c,
+      humidity_percent: agg.humidity_percent,
+      thi: agg.thi,
+      ammonia_indicator: agg.ammonia_indicator,
       ammonia_status: typeof master.Status_Amonia === "string" ? master.Status_Amonia : null,
       fan_state,
       fan_mode: "AUTO",
       pump_state,
-      sensor_fault,
+      sensor_fault: agg.sensor_fault,
       relay_fault: false,
       nodes: {
-        node1: parsed1.data,
-        node2: parsed2.data,
+        node1: agg.node1,
+        node2: agg.node2,
+      },
+    },
+  };
+}
+
+/**
+ * Mengonversi satu entri `/Dream-Sheep/History/{pushKey}` menjadi baris siap simpan
+ * untuk tabel `public.telemetry` dengan `payload.source = "firebase-history"`.
+ */
+export function transformFirebaseHistoryEntry(pushKey, entry, deviceId = "master-01") {
+  if (!pushKey || !entry || typeof entry !== "object") return null;
+  const recordedMs = parseHistoryTimestampMs(entry);
+  if (recordedMs === null) return null;
+
+  const n1 = entry.nodes?.Node1;
+  const n2 = entry.nodes?.Node2;
+  const agg = aggregateNodesAndAmmonia(
+    n1 ? { Status: n1.status, Suhu: n1.suhu, Kelembapan: n1.kelembapan, THI: n1.thi } : null,
+    n2 ? { Status: n2.status, Suhu: n2.suhu, Kelembapan: n2.kelembapan, THI: n2.thi } : null,
+    entry.status_amonia,
+    entry.amonia_ppm,
+  );
+
+  const fan_state = entry.kipas === "MENYALA";
+  const pumpOn = entry.pompa === "MENYALA";
+  const pumpStateStr = pumpOn ? "ON" : "OFF";
+
+  return {
+    device_id: deviceId,
+    message_id: uuidFromSeed(`dreamsheep-firebase-history:${deviceId}:${pushKey}`),
+    recorded_at: new Date(recordedMs).toISOString(),
+    sequence: 0,
+    temperature_c: agg.temperature_c,
+    humidity_percent: agg.humidity_percent,
+    thi: agg.thi,
+    ammonia_indicator: agg.ammonia_indicator,
+    fan_state,
+    pump_state: pumpOn,
+    payload: {
+      source: "firebase-history",
+      firebase_key: pushKey,
+      log_type: entry.tipe_log ?? null,
+      thi_max: round2(entry.thi_max),
+      ammonia_status: typeof entry.status_amonia === "string" ? entry.status_amonia : null,
+      temperature_c: agg.temperature_c,
+      humidity_percent: agg.humidity_percent,
+      thi: agg.thi,
+      ammonia_indicator: agg.ammonia_indicator,
+      fan_state,
+      fan_mode: "AUTO",
+      pump_state: pumpStateStr,
+      sensor_fault: agg.sensor_fault,
+      relay_fault: false,
+      nodes: {
+        node1: agg.node1,
+        node2: agg.node2,
       },
     },
   };
@@ -227,9 +318,10 @@ function normalizeRootPath(rootPath) {
 export function createFirebaseToMqttBridge({
   databaseUrl,
   apiKey,
+  auth,
   rootPath = "/Dream-Sheep",
   deviceId = "master-01",
-  pollIntervalMs = 10_000,
+  pollIntervalMs = 30_000,
   maxInitialStaleMs = 300_000,
   publish,
   fetchImpl = fetch,
@@ -237,12 +329,12 @@ export function createFirebaseToMqttBridge({
   logger = console,
 }) {
   if (!databaseUrl) throw new Error("Firebase bridge requires databaseUrl");
-  if (!apiKey) throw new Error("Firebase bridge requires apiKey");
+  if (!auth && !apiKey) throw new Error("Firebase bridge requires apiKey or auth");
   if (typeof publish !== "function") throw new Error("Firebase bridge requires publish callback");
 
   const baseUrl = databaseUrl.replace(/\/+$/, "");
   const cleanRoot = normalizeRootPath(rootPath);
-  const auth = createFirebaseAuthClient({ apiKey, fetchImpl, nowFn });
+  const authClient = auth || createFirebaseAuthClient({ apiKey, fetchImpl, nowFn });
 
   let timer = null;
   let polling = false;
@@ -262,13 +354,13 @@ export function createFirebaseToMqttBridge({
   }
 
   async function fetchSnapshotWithRetry() {
-    let token = await auth.getToken(false);
+    let token = await authClient.getToken(false);
     let [masterRes, nodesRes] = await Promise.all([
       fetchRtdbJson("Master", token),
       fetchRtdbJson("Nodes", token),
     ]);
     if (masterRes.status === 401 || masterRes.status === 403 || nodesRes.status === 401 || nodesRes.status === 403) {
-      token = await auth.getToken(true);
+      token = await authClient.getToken(true);
       [masterRes, nodesRes] = await Promise.all([
         fetchRtdbJson("Master", token),
         fetchRtdbJson("Nodes", token),
@@ -360,6 +452,122 @@ export function createFirebaseToMqttBridge({
         lastPublishedAt,
         lastUpdateMs,
         publishedCount,
+        lastError,
+      };
+    },
+  };
+}
+
+/**
+ * Menyinkronkan catatan `/Dream-Sheep/History` ke Supabase secara langsung
+ * (tanpa melalui MQTT ingest/alert WAHA agar tidak memicu alert palsu maupun mengubah `last_seen_at`).
+ */
+export function createFirebaseHistorySync({
+  databaseUrl,
+  apiKey,
+  auth,
+  rootPath = "/Dream-Sheep",
+  deviceId = "master-01",
+  initialLimit = 1000,
+  incrementalLimit = 20,
+  pollIntervalMs = 60_000,
+  persistRows,
+  fetchImpl = fetch,
+  nowFn = Date.now,
+  logger = console,
+}) {
+  if (!databaseUrl) throw new Error("Firebase history sync requires databaseUrl");
+  if (!auth && !apiKey) throw new Error("Firebase history sync requires apiKey or auth");
+  if (typeof persistRows !== "function") throw new Error("Firebase history sync requires persistRows callback");
+
+  const baseUrl = databaseUrl.replace(/\/+$/, "");
+  const cleanRoot = normalizeRootPath(rootPath);
+  const authClient = auth || createFirebaseAuthClient({ apiKey, fetchImpl, nowFn });
+
+  let timer = null;
+  let syncing = false;
+  let initialBackfillDone = false;
+  let lastSyncAt = null;
+  let lastFetched = 0;
+  let syncedCount = 0;
+  let lastError = null;
+
+  async function fetchHistoryWithRetry(limit) {
+    const orderBy = encodeURIComponent('"$key"');
+    const fetchPage = async (token) => fetchImpl(
+      `${baseUrl}${cleanRoot}/History.json?orderBy=${orderBy}&limitToLast=${limit}&auth=${encodeURIComponent(token)}`,
+      { signal: timeoutSignal(HISTORY_HTTP_TIMEOUT_MS) },
+    );
+
+    let token = await authClient.getToken(false);
+    let response = await fetchPage(token);
+    if (response.status === 401 || response.status === 403) {
+      token = await authClient.getToken(true);
+      response = await fetchPage(token);
+    }
+    if (!response.ok) {
+      throw new Error(`Firebase History fetch failed: HTTP ${response.status}`);
+    }
+    return response.json();
+  }
+
+  async function syncOnce() {
+    if (syncing) return { synced: 0, reason: "busy" };
+    syncing = true;
+    lastSyncAt = new Date(nowFn()).toISOString();
+    const limit = initialBackfillDone ? incrementalLimit : initialLimit;
+    try {
+      const data = await fetchHistoryWithRetry(limit);
+      const entries = data && typeof data === "object" ? Object.entries(data) : [];
+      lastFetched = entries.length;
+      const rows = [];
+      for (const [pushKey, entry] of entries) {
+        const row = transformFirebaseHistoryEntry(pushKey, entry, deviceId);
+        if (row) rows.push(row);
+      }
+
+      for (let i = 0; i < rows.length; i += HISTORY_CHUNK_SIZE) {
+        await persistRows(rows.slice(i, i + HISTORY_CHUNK_SIZE));
+      }
+
+      syncedCount += rows.length;
+      initialBackfillDone = true;
+      lastError = null;
+      return { synced: rows.length, fetched: entries.length };
+    } catch (err) {
+      lastError = err?.message || "Unknown Firebase history sync error";
+      logger.error(`Firebase history sync error: ${lastError}`);
+      return { synced: 0, reason: "error", error: lastError };
+    } finally {
+      syncing = false;
+    }
+  }
+
+  return {
+    async start() {
+      await syncOnce();
+      if (!timer) {
+        timer = setInterval(() => {
+          syncOnce().catch(() => {});
+        }, pollIntervalMs);
+        timer.unref?.();
+      }
+    },
+    stop() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    },
+    syncOnce,
+    getStatus() {
+      return {
+        enabled: true,
+        pollIntervalMs,
+        lastSyncAt,
+        lastFetched,
+        syncedCount,
+        initialBackfillDone,
         lastError,
       };
     },

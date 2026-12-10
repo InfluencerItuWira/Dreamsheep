@@ -1,8 +1,8 @@
 # SRS DREAMSHEEP — Spesifikasi Kebutuhan Sistem IoT & Aplikasi
 
-- **Versi:** 1.2
+- **Versi:** 1.3
 - **Tanggal:** 10 Desember 2026
-- **Status:** Rilis Produksi (Modified Waterfall Rev 2)
+- **Status:** Rilis Produksi (Modified Waterfall Rev 3)
 - **Bahasa:** Indonesia
 
 ## 1. Arsitektur Target Sistem
@@ -60,13 +60,22 @@ Status kipas berasal dari telemetry ESP32 dan hanya ditampilkan sebagai status o
 
 Sensor NH₃: DFRobot Fermion MEMS `SEN0567`, rentang operasional `0–300 ppm` (konversi kalibrasi lapangan: `ADC_11db`, rata-rata 10 sampel, warmup 30 detik, kurva `Rs = 47*(3.3-V)/V`, `R0 = 216.8`, `ppm = (Rs/R0)^-3.56 - 1`). UI menyebut hasilnya **indikator NH₃**, bukan pengukuran ppm terkalibrasi.
 
-Rumus seluruh lapisan:
+Rumus seluruh lapisan (selaras firmware lapangan `hitungTHI`):
 
 ```text
-THI = (1.8 × T + 32) - (0.55 - 0.0055 × RH) × ((1.8 × T + 32) - 58)
+THI = 0.8 × T + (RH / 100) × (T − 14.4) + 46.4
 ```
 
-`T` dalam °C, `RH` dalam persen. Klasifikasi: Normal `THI ≤ 70`, Waspada `70 < THI < 80`, Kritis `THI ≥ 80`.
+`T` dalam °C, `RH` dalam persen. Status agregasi kandang menggunakan **4 tingkat** (mengambil tingkat terburuk antara THI dan NH₃):
+
+| Level Status | Rentang THI | Rentang NH₃ | Sumber / Acuan |
+|---|---|---|---|
+| `Normal` | `< 78` | `≤ 20 ppm` | Firmware (`THI_MATI = 78`, `AMAN`) |
+| `Waspada` | `78 ≤ THI < 80` | `20 < NH₃ ≤ 40 ppm` | Zona histeresis firmware & `NH3_WASPADA = 20` |
+| `Bahaya` | `80 ≤ THI < 84` | `> 40 ppm` | Firmware (`THI_BATAS = 80`, `NH3_BAHAYA = 40`) & LWSI *Danger* |
+| `Darurat` | `≥ 84` | — | Literatur LWSI *Emergency* (LCI 1970; Thom 1959; Mader et al. 2006) |
+
+Saat `Status_Amonia = PEMANASAN`, nilai NH₃ diabaikan dalam evaluasi status. Pencatatan riwayat historis ditarik dari `/Dream-Sheep/History` Firebase (interval 10 menit + event `TRIGGER_AMONIA_TINGGI`), terpisah dari telemetri realtime dashboard (30 detik).
 
 Master menghitung THI per Node. Dua Node valid dirata-ratakan; satu Node valid menghasilkan status `PARTIAL`; tidak ada Node valid menghasilkan `FAULT` dan kipas safe state ON. Data Node valid harus lengkap, finite, sequence valid, dan berumur maksimal 30 detik.
 
@@ -149,3 +158,4 @@ OTA v1 hanya ESP32 Master. Admin memilih satu device `ONLINE`, `READY`, sehat, t
 | `v1.0` | 2026-12-04 | Requirements & Baseline Lock | Baseline awal arsitektur produksi ESP32 → MQTT TLS → Bridge Worker → Supabase → PWA. |
 | `v1.1` | 2026-12-07 | Verification & Feedback | Sinkronisasi kontrak `thresholds_config`, alert role-based WAHA, dan pengamanan RLS. |
 | `v1.2` | 2026-12-10 | Field Integration & Maintenance | Penyesuaian hardware uji coba lapangan (relay active-LOW, I2C Node `GPIO 18/19`, kalibrasi `SEN0567` `Rs/R0` + warmup 30s, *co-activation* kipas+pompa tanpa interlock), pemisahan status internet browser vs ESP32 di PWA, dan kompatibilitas kompilasi ESP32 Core 4.0. |
+| `v1.3` | 2026-12-10 | Field Compatibility & Status Alignment | Pembaruan rumus & klasifikasi 4 tingkat status kandang berbasis firmware lapangan + LWSI (`Normal`, `Waspada`, `Bahaya`, `Darurat`) serta pemisahan sumber data Riwayat/grafik 24 jam ke Firebase History (10 menit + event) dari realtime 30 detik. |

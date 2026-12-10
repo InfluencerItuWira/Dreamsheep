@@ -1,6 +1,6 @@
 # SDD DREAMSHEEP — Rancangan Arsitektur Sistem IoT & Aplikasi
 
-> **Dokumen status:** Rancangan Produksi v1.3, 10 Desember 2026 (Modified Waterfall Rev 3).
+> **Dokumen status:** Rancangan Produksi v1.4, 10 Desember 2026 (Modified Waterfall Rev 4).
 
 ## 1. Arsitektur Sistem
 
@@ -54,7 +54,9 @@ MQTT TLS port `8883`, kredensial unik, ACL per device, QoS 1. Command tidak *ret
 
 ## 4. Alur Data & Pemulihan (*Recovery*)
 
-Telemetry: `Master → MQTT → Worker → validasi/deduplikasi → Supabase → Realtime → PWA`.
+Telemetry realtime: `Master → MQTT (30 detik) → Worker → validasi/deduplikasi → Supabase (source firebase-rtdb / MQTT) → Realtime → PWA Dashboard`.
+
+History: `Firebase /Dream-Sheep/History (10 menit + event amonia) → bridge-worker history sync → Supabase telemetry (payload.source = firebase-history) → PWA Riwayat & grafik 24 jam`.
 
 Command: `PWA → Supabase PENDING → Worker Realtime/recovery poll → MQTT → Master → ACK/status → Worker → Supabase → PWA`.
 
@@ -91,7 +93,7 @@ Prioritas aktuator:
 EMERGENCY_STOP → FAULT → AUTO (THI & NH₃) → state terakhir
 ```
 
-- THI normal `≤70`, waspada `>70 dan <80`, kritis `≥80`.
+- Status kandang 4 tingkat (terburuk antara THI & NH₃, acuan firmware + LWSI): `Normal` (`THI < 78`, `NH₃ ≤ 20`), `Waspada` (`78 ≤ THI < 80` atau `20 < NH₃ ≤ 40`), `Bahaya` (`80 ≤ THI < 84` atau `NH₃ > 40`), `Darurat` (`THI ≥ 84`, LWSI *Emergency*).
 - THI dihitung Master per Node; dua Node valid dirata-ratakan, satu valid `PARTIAL`, nol valid `FAULT` dengan kipas safe-state ON.
 - Otomasi histeresis kipas: aktif (`ON`) saat `THI ≥ thi_fan_on`, mati (`OFF`) saat `THI ≤ thi_fan_off`, mempertahankan state di antara keduanya. Saat `NH₃ ≥ ammonia_pump_on`, pompa aktif (spray 15 detik, cooldown 900 detik) dan kipas menyala bersamaan (*co-activation*) tanpa menahan pompa pada THI rendah.
 - Emergency input fail-safe debounce 100 ms; boot saat emergency aktif tetap `EMERGENCY_STOP`; reset oleh Admin setelah self-check.
@@ -131,3 +133,4 @@ Supabase RLS membatasi akses berdasarkan role (`admin`/`farmer`) dan assignment 
 | `v1.1` | 2026-12-07 | Implementation & Hardening | Penambahan orkestrasi command lifecycle, alert cooldown/recovery, dan dual-OTA rollback. |
 | `v1.2` | 2026-12-10 | Field Alignment & Maintenance | Penyelarasan wiring & kalibrasi hardware lapangan, penghapusan pump interlock (diganti *co-activation*), pemisahan badge status ESP32 vs offline browser di PWA, dan verifikasi SHA-256 C++17 murni untuk ESP32 Core 4.0. |
 | `v1.3` | 2026-12-10 | Field Compatibility Integration | Penambahan adapter opsional Firebase RTDB → MQTT di `bridge-worker` (`firebase-bridge.mjs`), normalisasi boolean `pump_state` ke Supabase, serta ekstraksi data per-node (`Node 1` & `Node 2`) di PWA tanpa menyentuh perangkat ESP32 di lapangan. |
+| `v1.4` | 2026-12-10 | History Sync & Status Refinement | Pemisahan sinkronisasi Firebase `/History` (`createFirebaseHistorySync` + `createSupabaseHistoryWriter`, tanpa melewati alert MQTT) untuk Riwayat & grafik 24 jam, interval realtime 30 detik, serta status kandang 4 tingkat selaras firmware + LWSI. |

@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { createWorker } from "./worker.mjs";
-import { createSupabaseBridgeApi, createSupabasePersistence } from "./supabase.mjs";
+import { createSupabaseBridgeApi, createSupabaseHistoryWriter, createSupabasePersistence } from "./supabase.mjs";
 import { createWahaNotifier, evaluateTelemetryConditions, formatCommandFailedAlert } from "./alerts.mjs";
-import { createFirebaseToMqttBridge } from "./firebase-bridge.mjs";
+import { createFirebaseAuthClient, createFirebaseHistorySync, createFirebaseToMqttBridge } from "./firebase-bridge.mjs";
 import { startHealthServer } from "./health.mjs";
 
 const env = Object.fromEntries(process.argv.slice(2).filter((value) => value.includes("=")).map((value) => value.split(/=(.*)/s, 2)));
@@ -82,15 +82,33 @@ const worker = createWorker({
   onCommandUpdate: handleCommandUpdate,
 });
 
-const firebaseBridge = (config.FIREBASE_BRIDGE_ENABLED === "true" && config.FIREBASE_DATABASE_URL && config.FIREBASE_API_KEY)
+const firebaseEnabled = config.FIREBASE_BRIDGE_ENABLED === "true" && Boolean(config.FIREBASE_DATABASE_URL) && Boolean(config.FIREBASE_API_KEY);
+const firebaseAuth = firebaseEnabled
+  ? createFirebaseAuthClient({ apiKey: config.FIREBASE_API_KEY })
+  : null;
+
+const firebaseBridge = firebaseEnabled
   ? createFirebaseToMqttBridge({
       databaseUrl: config.FIREBASE_DATABASE_URL,
       apiKey: config.FIREBASE_API_KEY,
+      auth: firebaseAuth,
       rootPath: config.FIREBASE_ROOT_PATH || "/Dream-Sheep",
       deviceId: config.FIREBASE_DEVICE_ID || "master-01",
-      pollIntervalMs: Number(config.FIREBASE_POLL_INTERVAL_MS || 10_000),
+      pollIntervalMs: Number(config.FIREBASE_POLL_INTERVAL_MS || 30_000),
       maxInitialStaleMs: Number(config.FIREBASE_MAX_INITIAL_STALE_MS || 300_000),
       publish: (topic, envelope) => worker.publishMessage(topic, envelope),
+    })
+  : null;
+
+const firebaseHistory = (firebaseEnabled && config.FIREBASE_HISTORY_ENABLED !== "false")
+  ? createFirebaseHistorySync({
+      databaseUrl: config.FIREBASE_DATABASE_URL,
+      apiKey: config.FIREBASE_API_KEY,
+      auth: firebaseAuth,
+      rootPath: config.FIREBASE_ROOT_PATH || "/Dream-Sheep",
+      deviceId: config.FIREBASE_DEVICE_ID || "master-01",
+      pollIntervalMs: Number(config.FIREBASE_HISTORY_POLL_INTERVAL_MS || 60_000),
+      persistRows: createSupabaseHistoryWriter({ url: config.SUPABASE_URL, serviceRoleKey: config.SUPABASE_SERVICE_ROLE_KEY }),
     })
   : null;
 
@@ -102,6 +120,7 @@ const health = startHealthServer({
     service: "bridge-worker",
     pending: worker.pendingCount?.() ?? 0,
     firebaseBridge: firebaseBridge ? firebaseBridge.getStatus() : { enabled: false },
+    firebaseHistory: firebaseHistory ? firebaseHistory.getStatus() : { enabled: false },
   }),
   commandToken: config.HEALTH_COMMAND_TOKEN,
   getCommand: async (id) => worker.commandStatus(id) || await bridgeApi.getCommandRow(id),
@@ -112,6 +131,10 @@ await worker.replay();
 if (firebaseBridge) {
   await firebaseBridge.start();
   console.log("Firebase RTDB -> MQTT bridge aktif");
+}
+if (firebaseHistory) {
+  await firebaseHistory.start();
+  console.log("Firebase History -> Supabase sync aktif");
 }
 
 let polling = false;
@@ -157,6 +180,7 @@ async function shutdown(signal) {
   stopping = true;
   console.log(`Shutdown: ${signal}`);
   clearInterval(pollTimer);
+  firebaseHistory?.stop();
   firebaseBridge?.stop();
   waha.close();
   health.close();

@@ -17,6 +17,7 @@ const ICON_MAP = {
 export default function ExpandableSensorCard({
   config,
   value,
+  badge,
   series24h = [],
   nodes,
   isExpanded,
@@ -159,9 +160,9 @@ export default function ExpandableSensorCard({
         </div>
         <span
           className="px-2.5 py-1 rounded-full text-[10px] font-semibold"
-          style={{ backgroundColor: config.badgeBg, color: config.badgeColor }}
+          style={{ backgroundColor: badge?.bg ?? config.badgeBg, color: badge?.color ?? config.badgeColor }}
         >
-          {config.badgeText}
+          {badge?.text ?? config.badgeText}
         </span>
       </div>
 

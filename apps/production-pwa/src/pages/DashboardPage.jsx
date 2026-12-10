@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { SENSOR_REGISTRY } from "../services/interfaces";
+import { ammoniaLevel, levelBadge, thiLevel } from "../utils/barnStatus";
 import HeroSummaryCard from "../components/dashboard/HeroSummaryCard";
 import DashboardFilterTabs from "../components/dashboard/DashboardFilterTabs";
 import ExpandableSensorCard from "../components/dashboard/ExpandableSensorCard";
@@ -34,6 +35,17 @@ export default function DashboardPage({ snapshot }) {
       return snapshot?.nodes?.node2?.[key] ?? 0;
     }
     return snapshot?.aggregated?.[key] ?? 0;
+  };
+
+  const getSensorBadge = (key) => {
+    if (key === "thi") {
+      return snapshot ? levelBadge(thiLevel(getMetricValue("thi"))) : levelBadge(null);
+    }
+    if (key === "ammonia") {
+      if (!snapshot) return levelBadge(null);
+      return levelBadge(snapshot.levels?.ammonia ?? ammoniaLevel(snapshot.aggregated?.ammonia));
+    }
+    return undefined;
   };
 
   const showSensors = activeFilter === "all" || activeFilter === "sensor";
@@ -82,6 +94,7 @@ export default function DashboardPage({ snapshot }) {
               key={sensor.key}
               config={sensor}
               value={getMetricValue(sensor.key)}
+              badge={getSensorBadge(sensor.key)}
               series24h={snapshot?.series24h || []}
               nodes={snapshot?.nodes}
               isExpanded={activeFilter === "sensor" || expandedKeys.has(sensor.key)}
