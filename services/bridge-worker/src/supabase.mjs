@@ -1,5 +1,12 @@
 import { alertCategoryForType } from "./alerts.mjs";
 
+/** Menormalisasi status pompa menjadi boolean untuk kolom `public.telemetry.pump_state`. */
+export function normalizePumpBoolean(raw) {
+  if (raw === true || raw === "ON") return true;
+  if (raw === false || raw === "OFF" || raw === "COOLDOWN") return false;
+  return null;
+}
+
 export function createSupabasePersistence({ url, serviceRoleKey, fetchImpl = fetch }) {
   if (!url || !serviceRoleKey) throw new Error("Supabase persistence requires url and serviceRoleKey");
   return async (message) => {
@@ -16,7 +23,7 @@ export function createSupabasePersistence({ url, serviceRoleKey, fetchImpl = fet
         thi: message.payload.thi ?? null,
         ammonia_indicator: message.payload.ammonia_indicator ?? null,
         fan_state: message.payload.fan_state ?? null,
-        pump_state: message.payload.pump_state ?? null,
+        pump_state: normalizePumpBoolean(message.payload.pump_state),
         payload: message.payload,
       }),
     });

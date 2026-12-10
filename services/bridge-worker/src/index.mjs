@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createWorker } from "./worker.mjs";
 import { createSupabaseBridgeApi, createSupabasePersistence } from "./supabase.mjs";
 import { createWahaNotifier, evaluateTelemetryConditions, formatCommandFailedAlert } from "./alerts.mjs";
+import { createFirebaseToMqttBridge } from "./firebase-bridge.mjs";
 import { startHealthServer } from "./health.mjs";
 
 const env = Object.fromEntries(process.argv.slice(2).filter((value) => value.includes("=")).map((value) => value.split(/=(.*)/s, 2)));
@@ -81,16 +82,37 @@ const worker = createWorker({
   onCommandUpdate: handleCommandUpdate,
 });
 
+const firebaseBridge = (config.FIREBASE_BRIDGE_ENABLED === "true" && config.FIREBASE_DATABASE_URL && config.FIREBASE_API_KEY)
+  ? createFirebaseToMqttBridge({
+      databaseUrl: config.FIREBASE_DATABASE_URL,
+      apiKey: config.FIREBASE_API_KEY,
+      rootPath: config.FIREBASE_ROOT_PATH || "/Dream-Sheep",
+      deviceId: config.FIREBASE_DEVICE_ID || "master-01",
+      pollIntervalMs: Number(config.FIREBASE_POLL_INTERVAL_MS || 10_000),
+      maxInitialStaleMs: Number(config.FIREBASE_MAX_INITIAL_STALE_MS || 300_000),
+      publish: (topic, envelope) => worker.publishMessage(topic, envelope),
+    })
+  : null;
+
 const health = startHealthServer({
   port: Number(config.HEALTH_PORT || 8080),
   host: config.HEALTH_HOST || "0.0.0.0",
-  getStatus: () => ({ ok: true, service: "bridge-worker", pending: worker.pendingCount?.() ?? 0 }),
+  getStatus: () => ({
+    ok: true,
+    service: "bridge-worker",
+    pending: worker.pendingCount?.() ?? 0,
+    firebaseBridge: firebaseBridge ? firebaseBridge.getStatus() : { enabled: false },
+  }),
   commandToken: config.HEALTH_COMMAND_TOKEN,
   getCommand: async (id) => worker.commandStatus(id) || await bridgeApi.getCommandRow(id),
 });
 
 await worker.start();
 await worker.replay();
+if (firebaseBridge) {
+  await firebaseBridge.start();
+  console.log("Firebase RTDB -> MQTT bridge aktif");
+}
 
 let polling = false;
 async function pollCommands() {
@@ -135,6 +157,7 @@ async function shutdown(signal) {
   stopping = true;
   console.log(`Shutdown: ${signal}`);
   clearInterval(pollTimer);
+  firebaseBridge?.stop();
   waha.close();
   health.close();
   await worker.close();

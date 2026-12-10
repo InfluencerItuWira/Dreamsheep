@@ -1,6 +1,6 @@
 # SDD DREAMSHEEP — Rancangan Arsitektur Sistem IoT & Aplikasi
 
-> **Dokumen status:** Rancangan Produksi v1.2, 10 Desember 2026 (Modified Waterfall Rev 2).
+> **Dokumen status:** Rancangan Produksi v1.3, 10 Desember 2026 (Modified Waterfall Rev 3).
 
 ## 1. Arsitektur Sistem
 
@@ -16,7 +16,7 @@ Supabase adalah *single source of truth* untuk aplikasi web dan pencatatan histo
 - **ESP32 Node:** baca SHT31 (`SDA=GPIO 18`, `SCL=GPIO 19`, auto-scan `0x44`/`0x45`), validasi dasar, sequence, kirim data ke Master melalui ESP-NOW (interval 3 detik, `WIFI_IF_STA`).
 - **ESP32 Master:** agregasi Node, hitung THI, baca sensor amonia (`SEN0567`, `GPIO 34`, `ADC_11db`, 10x averaging, warmup 30 detik, kurva `Rs/R0`), otomasi kipas/pompa (*co-activation* NH₃, relay active-LOW `GPIO 27/26`), emergency-stop, fallback threshold, penyimpanan NVS/LittleFS, Wi-Fi non-blocking channel-lock, MQTT over TLS.
 - **Mosquitto:** broker MQTT TLS, ACL per device, persistence, LWT, antrean pendek.
-- **Bridge Worker:** validasi, deduplikasi, persistence Supabase, command lifecycle, ACK, offline detection, alert, WhatsApp retry via WAHA, OTA orchestration, audit, health endpoint.
+- **Bridge Worker:** validasi, deduplikasi, persistence Supabase, command lifecycle, ACK, offline detection, alert, WhatsApp retry via WAHA, OTA orchestration, audit, health endpoint, serta adapter opsional **Firebase RTDB → MQTT** (`firebase-bridge.mjs`) untuk perangkat lapangan yang masih mengirim snapshot ke Firebase RTDB (`/Dream-Sheep/Master` & `/Dream-Sheep/Nodes` tanpa membaca `/History`).
 - **Supabase:** Auth, PostgreSQL, RLS, Realtime, Storage (`firmware-bins` & `avatars`), telemetry, command, audit.
 - **PWA:** visualisasi real-time, histori, notifikasi, profil, dan panel Admin; tidak terhubung langsung ke MQTT dan tidak menjalankan otomasi keselamatan.
 
@@ -130,3 +130,4 @@ Supabase RLS membatasi akses berdasarkan role (`admin`/`farmer`) dan assignment 
 | `v1.0` | 2026-12-04 | System & Software Design | Rancangan awal arsitektur MQTT TLS, Bridge Worker spool, skema Supabase, dan state machine. |
 | `v1.1` | 2026-12-07 | Implementation & Hardening | Penambahan orkestrasi command lifecycle, alert cooldown/recovery, dan dual-OTA rollback. |
 | `v1.2` | 2026-12-10 | Field Alignment & Maintenance | Penyelarasan wiring & kalibrasi hardware lapangan, penghapusan pump interlock (diganti *co-activation*), pemisahan badge status ESP32 vs offline browser di PWA, dan verifikasi SHA-256 C++17 murni untuk ESP32 Core 4.0. |
+| `v1.3` | 2026-12-10 | Field Compatibility Integration | Penambahan adapter opsional Firebase RTDB → MQTT di `bridge-worker` (`firebase-bridge.mjs`), normalisasi boolean `pump_state` ke Supabase, serta ekstraksi data per-node (`Node 1` & `Node 2`) di PWA tanpa menyentuh perangkat ESP32 di lapangan. |

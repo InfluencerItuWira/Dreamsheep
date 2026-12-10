@@ -82,19 +82,21 @@ export function createWorker({
     } catch { /* spool retained for retry */ }
   }
 
+  async function publishMessage(topic, envelope) {
+    if (client?.connected) {
+      await new Promise((resolve, reject) => client.publish(topic, JSON.stringify(envelope), { qos: 1 }, (error) => error ? reject(error) : resolve()));
+      return;
+    }
+    await publish(topic, envelope);
+  }
+
   async function sendCommand(id, now = Date.now()) {
     const command = commands.get(id);
     if (!command) throw new Error("Unknown command");
     const next = markSent(command, now);
     commands.set(id, next);
     if (next.status === "SENT") {
-      const topic = commandTopic(next);
-      const envelope = commandEnvelope(next, now);
-      if (client?.connected) {
-        await new Promise((resolve, reject) => client.publish(topic, JSON.stringify(envelope), { qos: 1 }, (error) => error ? reject(error) : resolve()));
-      } else {
-        await publish(topic, envelope);
-      }
+      await publishMessage(commandTopic(next), commandEnvelope(next, now));
     }
     if (next.status !== command.status || next.sent_at !== command.sent_at) {
       await notifyCommandUpdate(next, command);
@@ -141,6 +143,7 @@ export function createWorker({
       return normalized;
     },
     commandStatus(id) { return commands.get(id); },
+    publishMessage,
     sendCommand,
     commandAction(id, now = Date.now()) { const command = commands.get(id); return command ? nextAction(command, now) : "UNKNOWN"; },
     async tickCommands(now = Date.now()) {

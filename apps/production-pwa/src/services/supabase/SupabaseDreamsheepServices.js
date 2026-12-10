@@ -53,13 +53,22 @@ function formatWibTimeLabel(iso) {
     .replace(".", ":");
 }
 
+/** Mengembalikan angka terbatas atau fallback jika null/kosong/tidak valid. */
+function finiteOr(val, fallback) {
+  if (val === null || val === undefined || val === "" || typeof val === "boolean") return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 /** Mengonversi satu baris `public.telemetry` menjadi titik seri grafik `series24h`. */
 function toSeriesPoint(row) {
   const p = row?.payload || {};
-  const temperature = Number(row?.temperature_c ?? p.temperature_c ?? 0);
-  const humidity = Number(row?.humidity_percent ?? p.humidity_percent ?? 0);
-  const thi = Number(row?.thi ?? p.thi ?? 0);
-  const ammonia = Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0);
+  const n1 = p.nodes?.node1 || {};
+  const n2 = p.nodes?.node2 || {};
+  const temperature = finiteOr(row?.temperature_c ?? p.temperature_c, 0);
+  const humidity = finiteOr(row?.humidity_percent ?? p.humidity_percent, 0);
+  const thi = finiteOr(row?.thi ?? p.thi, 0);
+  const ammonia = finiteOr(row?.ammonia_indicator ?? p.ammonia_indicator, 0);
   const fanOn = Boolean(row?.fan_state ?? p.fan_state);
   const pumpOn = normalizePumpState(p.pump_state ?? row?.pump_state) === "ON";
   return {
@@ -68,12 +77,12 @@ function toSeriesPoint(row) {
     humidity,
     ammonia,
     thi,
-    node1Temp: temperature,
-    node2Temp: temperature,
-    node1Hum: humidity,
-    node2Hum: humidity,
-    node1Thi: thi,
-    node2Thi: thi,
+    node1Temp: finiteOr(n1.temperature_c, temperature),
+    node2Temp: finiteOr(n2.temperature_c, temperature),
+    node1Hum: finiteOr(n1.humidity_percent, humidity),
+    node2Hum: finiteOr(n2.humidity_percent, humidity),
+    node1Thi: finiteOr(n1.thi, thi),
+    node2Thi: finiteOr(n2.thi, thi),
     fanOn,
     pumpOn,
   };
@@ -82,15 +91,42 @@ function toSeriesPoint(row) {
 /** Mengonversi record `public.telemetry` menjadi `TelemetrySnapshot` terstandar dengan evaluasi kesegaran 120 detik. */
 function snapshot(row, series24h = []) {
   const p = row?.payload || {};
+  const n1 = p.nodes?.node1 || {};
+  const n2 = p.nodes?.node2 || {};
   const recordedAt = row?.recorded_at || "";
   const recordedMs = recordedAt ? Date.parse(recordedAt) : NaN;
   const isDeviceOnline = Number.isFinite(recordedMs) && Date.now() - recordedMs <= 120_000;
-  const temperature = Number(row?.temperature_c ?? p.temperature_c ?? 0);
-  const humidity = Number(row?.humidity_percent ?? p.humidity_percent ?? 0);
-  const thi = Number(row?.thi ?? p.thi ?? 0);
+  const temperature = finiteOr(row?.temperature_c ?? p.temperature_c, 0);
+  const humidity = finiteOr(row?.humidity_percent ?? p.humidity_percent, 0);
+  const thi = finiteOr(row?.thi ?? p.thi, 0);
   const fanOn = Boolean(row?.fan_state ?? p.fan_state);
   const pumpState = normalizePumpState(p.pump_state ?? row?.pump_state);
-  return { recordedAt, isDeviceOnline, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState }, series24h };
+  return {
+    recordedAt,
+    isDeviceOnline,
+    barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal",
+    aggregated: { temperature, humidity, ammonia: finiteOr(row?.ammonia_indicator ?? p.ammonia_indicator, 0), thi },
+    nodes: {
+      node1: {
+        nodeId: "node-01",
+        label: "Node 1",
+        temperature: finiteOr(n1.temperature_c, temperature),
+        humidity: finiteOr(n1.humidity_percent, humidity),
+        thi: finiteOr(n1.thi, thi),
+        status: isDeviceOnline ? (n1.status || "ONLINE") : "OFFLINE",
+      },
+      node2: {
+        nodeId: "node-02",
+        label: "Node 2",
+        temperature: finiteOr(n2.temperature_c, temperature),
+        humidity: finiteOr(n2.humidity_percent, humidity),
+        thi: finiteOr(n2.thi, thi),
+        status: isDeviceOnline ? (n2.status || "ONLINE") : "OFFLINE",
+      },
+    },
+    actuators: { fanOn, fanMode: "AUTO", pumpState },
+    series24h,
+  };
 }
 
 function readCachedSnapshot() {
@@ -191,7 +227,24 @@ export function createSupabaseDreamsheepServices() {
       };
     },
     getCachedSnapshot() { return cached; },
-    async getHistory({ node = "all" } = {}) { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(100); if (error) throw error; return (data || []).map((row, id) => ({ id, time: row.recorded_at, nodeLabel: node === "all" ? "Agregasi" : node === "node1" ? "Node 1" : "Node 2", temperature: row.temperature_c, humidity: row.humidity_percent, thi: row.thi, ammonia: row.ammonia_indicator, fanOn: row.fan_state, pumpOn: row.pump_state })); },
+    async getHistory({ node = "all" } = {}) {
+      const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(100);
+      if (error) throw error;
+      return (data || []).map((row, id) => {
+        const nodeData = node === "node1" || node === "node2" ? row.payload?.nodes?.[node] : null;
+        return {
+          id,
+          time: row.recorded_at,
+          nodeLabel: node === "all" ? "Agregasi" : node === "node1" ? "Node 1" : "Node 2",
+          temperature: finiteOr(nodeData?.temperature_c, row.temperature_c),
+          humidity: finiteOr(nodeData?.humidity_percent, row.humidity_percent),
+          thi: finiteOr(nodeData?.thi, row.thi),
+          ammonia: row.ammonia_indicator,
+          fanOn: row.fan_state,
+          pumpOn: row.pump_state,
+        };
+      });
+    },
     async getNotifications() { if (!currentUser) return []; const { data, error } = await client.from("notifications").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }); if (error) throw error; return (data || []).map((row) => ({ id: row.id, title: row.title, body: row.body, isRead: Boolean(row.read_at), createdAt: row.created_at })); },
     async markNotificationRead(id) { const { error } = await client.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).eq("user_id", currentUser?.id); if (error) throw error; },
   };

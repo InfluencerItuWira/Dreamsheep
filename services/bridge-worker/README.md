@@ -51,4 +51,17 @@ curl http://127.0.0.1:8080/health
 
 The local worker exposes an unauthenticated command endpoint for smoke testing only. Never expose it outside localhost or reuse it in production.
 
-Never expose `SUPABASE_SERVICE_ROLE_KEY` to frontend or commit `.env`.
+## Optional Firebase RTDB -> MQTT Bridge
+
+Set these optional environment variables in `.env` when an existing field ESP32 pushes snapshots to Firebase RTDB (`/Dream-Sheep/Master` and `/Dream-Sheep/Nodes`) and must be bridged without reflashing:
+
+```text
+FIREBASE_BRIDGE_ENABLED=true
+FIREBASE_DATABASE_URL=https://YOUR_RTDB.firebasedatabase.app
+FIREBASE_API_KEY=server-only-firebase-web-api-key
+FIREBASE_ROOT_PATH=/Dream-Sheep
+FIREBASE_DEVICE_ID=master-01
+FIREBASE_POLL_INTERVAL_MS=10000
+```
+
+Never expose `SUPABASE_SERVICE_ROLE_KEY` or Firebase credentials to frontend or commit `.env`.
