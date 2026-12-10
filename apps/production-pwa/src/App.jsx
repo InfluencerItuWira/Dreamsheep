@@ -1,3 +1,9 @@
+/**
+ * @fileoverview Root shell & lifecycle orchestrator untuk DREAMSHEEP Production PWA.
+ * Mengelola transisi tahap aplikasi (`splash` -> `onboarding` -> `login` -> `app`),
+ * pemulihan sesi Supabase, serta tata letak responsif `DesktopShell` dan `MobileShell`.
+ * @see docs/SRS.md §4 & §8, docs/SDD.md §7
+ */
 import { useEffect, useState } from "react";
 import { Bell, History, LayoutDashboard, Settings, UserRound } from "lucide-react";
 import { ServiceProvider, useServices } from "./services/ServiceContext";
@@ -23,7 +29,7 @@ const ONBOARDING_KEY = "dreamsheep_onboarding_done_v1";
 
 function AppFlow() {
   const { authService, monitoringService } = useServices();
-  const { snapshot, isBrowserOnline, isLiveOnline } = useTelemetry();
+  const { snapshot, isBrowserOnline, deviceStatus } = useTelemetry();
 
   const [user, setUser] = useState(() => authService.getCurrentUser());
   const [stage, setStage] = useState("splash"); // 'splash' | 'onboarding' | 'login' | 'app'
@@ -116,7 +122,7 @@ function AppFlow() {
             onAbout={openAbout}
             onLogout={handleLogout}
             onToggle={() => setSidebarCollapsed((value) => !value)}
-            isOnline={isLiveOnline}
+            deviceStatus={deviceStatus}
             sidebar={
               <nav className="space-y-5 px-3 py-5" aria-label="Navigasi utama">
                 {[{ title: "Main", items: [{ id: "dashboard", label: "Dashboard", icon: LayoutDashboard }, { id: "history", label: "Riwayat Data", icon: History }, { id: "notifications", label: "Notifikasi", icon: Bell, badge: unreadCount }] }, ...(user.role === "admin" ? [{ title: "Admin", items: [{ id: "admin-settings", label: "Pengaturan", icon: Settings }] }] : [])].map((group) => (
@@ -136,7 +142,7 @@ function AppFlow() {
             <AppHeader
               farmName={user.farmName}
               userName={user.fullName.split(" ")[0]}
-              isOnline={isLiveOnline}
+              deviceStatus={deviceStatus}
               unreadCount={unreadCount}
               onOpenNotifications={() => setSubPage("notifications")}
               onOpenProfile={() => { setSubPage(null); setActiveTab("profile"); }}

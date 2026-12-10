@@ -1,3 +1,8 @@
+/**
+ * @fileoverview Adapter layanan produksi berbasis Supabase (SDD §2 & `interfaces.js`).
+ * Mengimplementasikan `authService`, `monitoringService`, dan `adminSettingsService`
+ * dengan cache snapshot lokal (`localStorage`) untuk mode offline browser.
+ */
 import { supabase } from "./client";
 import { compressAvatarFile } from "../../utils/avatarImage";
 
@@ -6,6 +11,10 @@ function requireClient() {
   return supabase;
 }
 
+/**
+ * Memetakan baris `public.profiles` menjadi objek `UserProfile` frontend.
+ * Proyek ini didedikasikan untuk mitra tunggal sehingga memakai fallback `"Domba Kiloan Kandangku"`.
+ */
 function profile(row) {
   return row && {
     id: row.id,
@@ -13,7 +22,7 @@ function profile(row) {
     fullName: row.full_name,
     email: row.email || "",
     role: row.role === "admin" ? "admin" : "peternak",
-    farmName: row.farm_name || "DREAMSHEEP",
+    farmName: row.farm_name || "Domba Kiloan Kandangku",
     whatsappNumber: row.whatsapp_number || "",
     receiveWaAlerts: Boolean(row.receive_wa_alerts),
     isActive: row.is_active !== false,
@@ -21,31 +30,59 @@ function profile(row) {
   };
 }
 
+/** Menormalisasi status pompa dari payload MQTT atau kolom boolean database. */
 function normalizePumpState(rawPumpState) {
   if (rawPumpState === true || rawPumpState === "ON") return "ON";
   if (rawPumpState === "COOLDOWN") return "COOLDOWN";
   return "OFF";
 }
 
+const CACHE_KEY_SNAPSHOT = "dreamsheep_last_snapshot_v1";
+
+/** Mengonversi record `public.telemetry` menjadi `TelemetrySnapshot` terstandar dengan evaluasi kesegaran 120 detik. */
 function snapshot(row) {
   const p = row?.payload || {};
+  const recordedAt = row?.recorded_at || "";
+  const recordedMs = recordedAt ? Date.parse(recordedAt) : NaN;
+  const isDeviceOnline = Number.isFinite(recordedMs) && Date.now() - recordedMs <= 120_000;
   const temperature = Number(row?.temperature_c ?? p.temperature_c ?? 0);
   const humidity = Number(row?.humidity_percent ?? p.humidity_percent ?? 0);
   const thi = Number(row?.thi ?? p.thi ?? 0);
   const fanOn = Boolean(row?.fan_state ?? p.fan_state);
   const pumpState = normalizePumpState(p.pump_state ?? row?.pump_state);
-  return { recordedAt: row?.recorded_at || new Date().toISOString(), isDeviceOnline: true, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: "ONLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: "ONLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState }, series24h: [] };
+  return { recordedAt, isDeviceOnline, barnStatus: thi >= 80 ? "Kritis" : thi > 70 ? "Waspada" : "Normal", aggregated: { temperature, humidity, ammonia: Number(row?.ammonia_indicator ?? p.ammonia_indicator ?? 0), thi }, nodes: { node1: { nodeId: "node-01", label: "Node 1", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" }, node2: { nodeId: "node-02", label: "Node 2", temperature, humidity, thi, status: isDeviceOnline ? "ONLINE" : "OFFLINE" } }, actuators: { fanOn, fanMode: "AUTO", pumpState }, series24h: [] };
 }
 
+function readCachedSnapshot() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY_SNAPSHOT);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSnapshot(next) {
+  try {
+    localStorage.setItem(CACHE_KEY_SNAPSHOT, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Membangun instance layanan produksi DREAMSHEEP yang terhubung ke Supabase Auth, PostgreSQL, Realtime, dan Storage.
+ * @returns {{ authService: Object, monitoringService: Object, adminSettingsService: Object }}
+ */
 export function createSupabaseDreamsheepServices() {
   const client = requireClient();
-  let cached = null;
+  let cached = readCachedSnapshot();
   const listeners = new Set();
   let currentUser = null;
   const monitoringService = {
-    async refresh() { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(1).maybeSingle(); if (error) throw error; if (data) { cached = snapshot(data); listeners.forEach((listener) => listener(cached)); } return cached; },
-    subscribeTelemetry(listener) { listeners.add(listener); this.refresh().catch(() => {}); const channel = client.channel("dreamsheep-telemetry").on("postgres_changes", { event: "INSERT", schema: "public", table: "telemetry", filter: "device_id=eq.master-01" }, (payload) => { cached = snapshot(payload.new); listeners.forEach((item) => item(cached)); }).subscribe(); return () => { listeners.delete(listener); client.removeChannel(channel); }; },
-    getCachedSnapshot() { return cached; },
+    async refresh() { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(1).maybeSingle(); if (error) throw error; if (data) { cached = snapshot(data); writeCachedSnapshot(cached); listeners.forEach((listener) => listener(cached)); } return cached; },
+    subscribeTelemetry(listener) { listeners.add(listener); this.refresh().catch(() => {}); const channel = client.channel("dreamsheep-telemetry").on("postgres_changes", { event: "INSERT", schema: "public", table: "telemetry", filter: "device_id=eq.master-01" }, (payload) => { cached = snapshot(payload.new); writeCachedSnapshot(cached); listeners.forEach((item) => item(cached)); }).subscribe(); return () => { listeners.delete(listener); client.removeChannel(channel); }; },
+    getCachedSnapshot() { cached ||= readCachedSnapshot(); return cached; },
     async getHistory({ node = "all" } = {}) { const { data, error } = await client.from("telemetry").select("*").eq("device_id", "master-01").order("recorded_at", { ascending: false }).limit(100); if (error) throw error; return (data || []).map((row, id) => ({ id, time: row.recorded_at, nodeLabel: node === "all" ? "Agregasi" : node === "node1" ? "Node 1" : "Node 2", temperature: row.temperature_c, humidity: row.humidity_percent, thi: row.thi, ammonia: row.ammonia_indicator, fanOn: row.fan_state, pumpOn: row.pump_state })); },
     async getNotifications() { if (!currentUser) return []; const { data, error } = await client.from("notifications").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }); if (error) throw error; return (data || []).map((row) => ({ id: row.id, title: row.title, body: row.body, isRead: Boolean(row.read_at), createdAt: row.created_at })); },
     async markNotificationRead(id) { const { error } = await client.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).eq("user_id", currentUser?.id); if (error) throw error; },
@@ -125,7 +162,13 @@ export function createSupabaseDreamsheepServices() {
       localStorage.setItem("dreamsheep_user_v1", JSON.stringify(currentUser));
       return currentUser;
     },
-    getCurrentUser() { try { currentUser ||= JSON.parse(localStorage.getItem("dreamsheep_user_v1")); } catch {} return currentUser; },
+    getCurrentUser() {
+      try { currentUser ||= JSON.parse(localStorage.getItem("dreamsheep_user_v1")); } catch {}
+      if (currentUser && (!currentUser.farmName || currentUser.farmName === "DREAMSHEEP")) {
+        currentUser = { ...currentUser, farmName: "Domba Kiloan Kandangku" };
+      }
+      return currentUser;
+    },
     switchDemoRole() { return currentUser; },
   };
   const adminSettingsService = {

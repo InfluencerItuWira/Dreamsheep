@@ -105,6 +105,10 @@ struct AggregatedReading {
   bool nh3_valid = false;
 };
 
+/**
+ * Tracks ESP-NOW sensor packets from Node 1 & Node 2 with 30s stale timeout (SRS §5).
+ * Averages valid online nodes (`OK` for 2 nodes, `PARTIAL` for 1, `FAULT` for 0).
+ */
 class NodeTracker {
 public:
   bool ingest(const EspNowNodePacket& pkt, uint64_t now_ms) {
@@ -194,6 +198,11 @@ struct ActuatorSnapshot {
   bool relay_fault = false;
 };
 
+/**
+ * Evaluates local fail-safe fan & pump automation without cloud dependency (SRS §6).
+ * Uses THI hysteresis for fan alone and co-activates fan + pump together when NH3 is high
+ * (no fan-OFF interlock holding the pump).
+ */
 class AutomationController {
 public:
   explicit AutomationController(Thresholds initial = {}) : thresholds_(initial) {}
@@ -269,6 +278,7 @@ private:
 
 enum class CommandKind { CONFIG, OTA, REJECTED };
 
+/** Classifies inbound MQTT command topics and deduplicates 128 recent command IDs (SRS §7). */
 class CommandRouter {
 public:
   explicit CommandRouter(std::string device_id) : device_id_(std::move(device_id)) {}
@@ -426,6 +436,7 @@ inline std::string to_lower_ascii(std::string s) {
   return s;
 }
 
+/** Validates HTTPS/SHA-256 OTA metadata and models dual-partition rollback state (SRS §10). */
 class OtaStateMachine {
 public:
   explicit OtaStateMachine(std::string active_version = "1.0.0")

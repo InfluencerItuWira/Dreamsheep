@@ -32,6 +32,7 @@
  * @typedef {Object} TelemetrySnapshot
  * @property {string} recordedAt ISO timestamp
  * @property {boolean} isDeviceOnline
+ * @property {'ONLINE' | 'STALE' | 'OFFLINE'} [deviceStatus]
  * @property {'Normal' | 'Waspada' | 'Kritis'} barnStatus
  * @property {{ temperature: number, humidity: number, thi: number, ammonia: number }} aggregated
  * @property {{ node1: NodeReading, node2: NodeReading }} nodes

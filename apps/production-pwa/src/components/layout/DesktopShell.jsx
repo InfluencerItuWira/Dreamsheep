@@ -1,7 +1,32 @@
 import { PanelLeft, Wifi, WifiOff } from "lucide-react";
 import AccountMenu from "./AccountMenu";
 
-export default function DesktopShell({ children, sidebar, header, user, unreadCount, onOpenProfile, onOpenNotifications, onHelp, onAbout, onLogout, collapsed, onToggle, isOnline = true }) {
+const DEVICE_BADGE = {
+  ONLINE: {
+    pillClass: "bg-[#E7F8EF] text-[#15803D]",
+    label: "ESP32 Online",
+    onlineIcon: true,
+  },
+  STALE: {
+    pillClass: "bg-[#FEF3C7] text-[#B45309]",
+    label: "ESP32 Data Tertunda",
+    onlineIcon: true,
+  },
+  OFFLINE: {
+    pillClass: "bg-[#FEE2E2] text-[#B91C1C]",
+    label: "ESP32 Offline",
+    onlineIcon: false,
+  },
+};
+
+/**
+ * Shell tata letak desktop dengan sidebar collapsible dan header status perangkat IoT (`deviceStatus`).
+ * Badge header murni merepresentasikan kesegaran telemetri ESP32 (`ONLINE` / `STALE` / `OFFLINE`),
+ * terpisah dari banner koneksi browser di `MobileShell`.
+ */
+export default function DesktopShell({ children, sidebar, header, user, unreadCount, onOpenProfile, onOpenNotifications, onHelp, onAbout, onLogout, collapsed, onToggle, deviceStatus = "OFFLINE" }) {
+  const badge = DEVICE_BADGE[deviceStatus] || DEVICE_BADGE.OFFLINE;
+
   return (
     <div className="hidden min-h-screen w-full bg-[#F7F9FB] lg:flex">
       <aside
@@ -24,7 +49,7 @@ export default function DesktopShell({ children, sidebar, header, user, unreadCo
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center gap-3 border-b border-[#E5EBF1] bg-white px-6 py-4">
           <div className="min-w-0"><h1 className="truncate text-base font-extrabold text-[#101D2E]">Dashboard</h1><p className="truncate text-[11px] text-[#5E6D7E]">DreamSheep Monitoring System • {user.farmName}</p></div>
-          <div className="ml-auto flex shrink-0 items-center gap-2.5"><span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold ${isOnline ? "bg-[#E7F8EF] text-[#15803D]" : "bg-[#FEF3C7] text-[#B45309]"}`}>{isOnline ? <Wifi size={14} /> : <WifiOff size={14} />}{isOnline ? "Terhubung MQTT • ESP32 Online" : "Mode Offline • Data Terakhir"}</span>
+          <div className="ml-auto flex shrink-0 items-center gap-2.5"><span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold ${badge.pillClass}`}>{badge.onlineIcon ? <Wifi size={14} /> : <WifiOff size={14} />}{badge.label}</span>
             <AccountMenu user={user} unreadCount={unreadCount} onOpenProfile={onOpenProfile} onOpenNotifications={onOpenNotifications} onHelp={onHelp} onAbout={onAbout} onLogout={onLogout} />
           </div>
         </header>

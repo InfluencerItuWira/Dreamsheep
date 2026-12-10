@@ -1,5 +1,10 @@
 import { CloudRain, Fan } from "lucide-react";
 
+/**
+ * Menampilkan status aktuator Kipas Sirkulasi & Pompa Bioaktivator (SRS §4 & §6).
+ * Seluruh kendali berjalan otomatis lokal di ESP32 Master (*co-activation* tanpa interlock
+ * dan tanpa kontrol manual di PWA); UI hanya menampilkan label `Otomatis` serta status `ON`/`OFF`.
+ */
 export default function ActuatorStatusSection({ actuators }) {
   const fanOn = Boolean(actuators?.fanOn);
   const pumpOn = actuators?.pumpState === "ON" || actuators?.pumpState === true;

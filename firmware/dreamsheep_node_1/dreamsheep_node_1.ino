@@ -19,6 +19,8 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <Wire.h>
+#include <cstdio>
+#include <cstring>
 #include <esp_idf_version.h>
 #include <esp_now.h>
 #include <esp_task_wdt.h>
@@ -59,6 +61,7 @@ bool parse_mac(const String& text, uint8_t out[6]) {
   return true;
 }
 
+/** Scans I2C addresses 0x44 and 0x45 to initialize or recover the GY-SHT31 sensor. */
 bool init_sht31() {
   for (uint8_t addr : kSht31Addresses) {
     if (g_sht31.begin(addr)) {
@@ -69,6 +72,7 @@ bool init_sht31() {
   return false;
 }
 
+/** Locks the ESP32 radio to `ch` so ESP-NOW stays aligned with the Master/router channel. */
 void lock_espnow_channel(uint8_t ch) {
   WiFi.disconnect();
   esp_wifi_set_promiscuous(true);
@@ -76,6 +80,7 @@ void lock_espnow_channel(uint8_t ch) {
   esp_wifi_set_promiscuous(false);
 }
 
+/** Loads Master MAC & ESP-NOW channel from NVS `ds_node`, falling back to `kDefaultMasterMac`. */
 void load_node_provisioning() {
   String mac_str;
   Preferences prefs;
@@ -88,6 +93,7 @@ void load_node_provisioning() {
   g_has_master_mac = parse_mac(mac_str, g_master_mac);
 }
 
+/** Registers the Master MAC peer on `WIFI_IF_STA` for ESP32 Core 2.x/3.x/4.x ESP-NOW TX. */
 void register_master_peer() {
   if (!g_has_master_mac) return;
   esp_now_peer_info_t peer{};
@@ -99,7 +105,8 @@ void register_master_peer() {
   esp_now_add_peer(&peer);
 }
 
-#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+/** Tracks ESP-NOW delivery counts; signature adapts to ESP-IDF >= 5.5 (`wifi_tx_info_t*`). */
+#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
 void on_espnow_sent(const wifi_tx_info_t* /*info*/, esp_now_send_status_t status) {
 #else
 void on_espnow_sent(const uint8_t* /*mac_addr*/, esp_now_send_status_t status) {

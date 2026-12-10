@@ -1,6 +1,6 @@
 # SDD DREAMSHEEP — Rancangan Arsitektur Sistem IoT & Aplikasi
 
-> **Dokumen status:** Rancangan Produksi v1.1, 4 Desember 2026.
+> **Dokumen status:** Rancangan Produksi v1.2, 10 Desember 2026 (Modified Waterfall Rev 2).
 
 ## 1. Arsitektur Sistem
 
@@ -13,8 +13,8 @@ Supabase adalah *single source of truth* untuk aplikasi web dan pencatatan histo
 
 ## 2. Batas Tanggung Jawab
 
-- **ESP32 Node:** baca SHT31, validasi dasar, sequence, kirim data ke Master melalui ESP-NOW.
-- **ESP32 Master:** agregasi Node, hitung THI, baca sensor amonia (`SEN0567`), otomasi kipas/pompa (*co-activation* NH₃), emergency-stop, fallback threshold, penyimpanan NVS/LittleFS, MQTT over TLS.
+- **ESP32 Node:** baca SHT31 (`SDA=GPIO 18`, `SCL=GPIO 19`, auto-scan `0x44`/`0x45`), validasi dasar, sequence, kirim data ke Master melalui ESP-NOW (interval 3 detik, `WIFI_IF_STA`).
+- **ESP32 Master:** agregasi Node, hitung THI, baca sensor amonia (`SEN0567`, `GPIO 34`, `ADC_11db`, 10x averaging, warmup 30 detik, kurva `Rs/R0`), otomasi kipas/pompa (*co-activation* NH₃, relay active-LOW `GPIO 27/26`), emergency-stop, fallback threshold, penyimpanan NVS/LittleFS, Wi-Fi non-blocking channel-lock, MQTT over TLS.
 - **Mosquitto:** broker MQTT TLS, ACL per device, persistence, LWT, antrean pendek.
 - **Bridge Worker:** validasi, deduplikasi, persistence Supabase, command lifecycle, ACK, offline detection, alert, WhatsApp retry via WAHA, OTA orchestration, audit, health endpoint.
 - **Supabase:** Auth, PostgreSQL, RLS, Realtime, Storage (`firmware-bins` & `avatars`), telemetry, command, audit.
@@ -107,7 +107,7 @@ Prinsip *exception-first*: sistem menjalankan retry, deduplikasi, recovery, expi
 
 ## 8. OTA Firmware Update
 
-Admin memilih satu Master `ONLINE`, `READY`, sehat, tanpa command aktif. File `.bin` di private Supabase Storage (`firmware-bins`) divalidasi metadata dan SHA-256; Worker membuat signed URL dan mengirim command MQTT. Master memakai dual partition, verifikasi hash, rollback saat boot gagal, serta mempertahankan threshold valid terakhir. Status `UPDATING` menyembunyikan aksi admin yang bertabrakan sementara firmware lama tetap menjalankan otomasi hingga reboot.
+Admin memilih satu Master `ONLINE`, `READY`, sehat, tanpa command aktif. File `.bin` di private Supabase Storage (`firmware-bins`) divalidasi metadata dan SHA-256; Worker membuat signed URL dan mengirim command MQTT. Master memakai dual partition, verifikasi hash menggunakan implementasi `Sha256` C++17 murni (kompatibel ESP32 Arduino Core 2.x/3.x/4.x), rollback saat boot gagal, serta mempertahankan threshold valid terakhir. Status `UPDATING` menyembunyikan aksi admin yang bertabrakan sementara firmware lama tetap menjalankan otomasi hingga reboot.
 
 ## 9. Keamanan & Retensi Data
 
@@ -122,3 +122,11 @@ Supabase RLS membatasi akses berdasarkan role (`admin`/`farmer`) dan assignment 
 - Retry, replay, expiry, dan rekonsiliasi berjalan tanpa intervensi Admin rutin.
 - PWA tidak menerima akses MQTT langsung dan tidak dapat melewati RLS, assignment, fault, atau emergency-stop.
 - OTA gagal hash atau gagal boot selalu mempertahankan firmware kerja sebelumnya.
+
+## 11. Riwayat Revisi (Modified Waterfall)
+
+| Versi | Tanggal | Fase SDLC | Ringkasan Perubahan & Keterlacakan |
+|---|---|---|---|
+| `v1.0` | 2026-12-04 | System & Software Design | Rancangan awal arsitektur MQTT TLS, Bridge Worker spool, skema Supabase, dan state machine. |
+| `v1.1` | 2026-12-07 | Implementation & Hardening | Penambahan orkestrasi command lifecycle, alert cooldown/recovery, dan dual-OTA rollback. |
+| `v1.2` | 2026-12-10 | Field Alignment & Maintenance | Penyelarasan wiring & kalibrasi hardware lapangan, penghapusan pump interlock (diganti *co-activation*), pemisahan badge status ESP32 vs offline browser di PWA, dan verifikasi SHA-256 C++17 murni untuk ESP32 Core 4.0. |

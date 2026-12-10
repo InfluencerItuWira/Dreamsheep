@@ -1,6 +1,11 @@
 /*
  * DreamSheep ESP32 Main Firmware (Arduino IDE)
  *
+ * Kompatibel dengan ESP32 Arduino Core 2.x, 3.x, dan 4.x (pure C++17 Sha256 & POSIX strftime).
+ * Hardware Master (sesuai kalibrasi lapangan):
+ * - Relay Kipas: GPIO 27 (active-LOW), Relay Pompa: GPIO 26 (active-LOW)
+ * - Sensor NH3 (SEN0567): GPIO 34 (ADC_11db, 10x avg, 30s warmup, kurva Rs/R0)
+ *
  * Pengaturan Arduino IDE:
  * - Board: ESP32 Dev Module (package: esp32 by Espressif Systems)
  * - Partition Scheme: Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)
@@ -34,7 +39,6 @@
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
 #include <esp_wifi.h>
-#include <mbedtls/sha256.h>
 #include <time.h>
 
 using namespace dreamsheep;
@@ -79,10 +83,11 @@ String utc_iso_now() {
   struct tm tm_utc{};
   gmtime_r(&now, &tm_utc);
   char buf[32];
-  std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
+  strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
   return String(buf);
 }
 
+/** Applies logical fan and pump relay levels using active-LOW hardware polarity (SRS §6). */
 void write_relays(const ActuatorSnapshot& snap) {
   const int on_level = cfg::kRelayActiveHigh ? HIGH : LOW;
   const int off_level = cfg::kRelayActiveHigh ? LOW : HIGH;
@@ -90,6 +95,7 @@ void write_relays(const ActuatorSnapshot& snap) {
   digitalWrite(cfg::kPinPumpRelay, (snap.pump_state == PumpState::ON) ? on_level : off_level);
 }
 
+/** Samples PIN_NH3 10 times with 2ms spacing to reduce ADC switching noise. */
 int read_nh3_raw_averaged() {
   long total = 0;
   for (int i = 0; i < cfg::kNh3SampleCount; ++i) {
@@ -99,6 +105,7 @@ int read_nh3_raw_averaged() {
   return static_cast<int>(total / cfg::kNh3SampleCount);
 }
 
+/** Returns calibrated indicative NH3 ppm (0 during initial 30s sensor warmup). */
 float read_nh3_indicative(uint64_t now_ms) {
   const int raw = read_nh3_raw_averaged();
   if (now_ms < cfg::kNh3WarmupMs) {
@@ -186,6 +193,7 @@ void publish_ack(const String& command_id, const String& ref_id, const char* ack
   g_mqtt.publish(topic.c_str(), body.c_str(), false);
 }
 
+/** Validates, persists to NVS, and applies updated automation thresholds (SRS §7). */
 void handle_config_command(JsonObject payload, const String& command_id) {
   Thresholds next = g_controller.thresholds();
   next.version = payload["config_version"] | payload["version"] | (next.version + 1);
@@ -205,6 +213,7 @@ void handle_config_command(JsonObject payload, const String& command_id) {
   publish_ack(command_id, ref, "CONFIG", "APPLIED", "thresholds updated");
 }
 
+/** Streams HTTPS OTA binary to inactive flash partition while verifying SHA-256 (SRS §10). */
 void handle_ota_command(JsonObject payload, const String& command_id) {
   OtaRequest req{};
   req.release_id = payload["release_id"] | "";
@@ -245,9 +254,7 @@ void handle_ota_command(JsonObject payload, const String& command_id) {
     return;
   }
 
-  mbedtls_sha256_context sha_ctx;
-  mbedtls_sha256_init(&sha_ctx);
-  mbedtls_sha256_starts(&sha_ctx, 0);
+  Sha256 sha;
 
   WiFiClient* stream = http.getStreamPtr();
   uint8_t buf[1024];
@@ -262,10 +269,9 @@ void handle_ota_command(JsonObject payload, const String& command_id) {
     const size_t to_read = std::min(avail, sizeof(buf));
     const int n = stream->readBytes(buf, to_read);
     if (n <= 0) break;
-    mbedtls_sha256_update(&sha_ctx, buf, static_cast<size_t>(n));
+    sha.update(buf, static_cast<size_t>(n));
     if (Update.write(buf, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
       Update.abort();
-      mbedtls_sha256_free(&sha_ctx);
       http.end();
       g_updating_ota = false;
       publish_ack(command_id, String(req.release_id.c_str()), "OTA", "FAILED", "flash write error");
@@ -275,16 +281,7 @@ void handle_ota_command(JsonObject payload, const String& command_id) {
   }
   http.end();
 
-  uint8_t digest[32]{};
-  mbedtls_sha256_finish(&sha_ctx, digest);
-  mbedtls_sha256_free(&sha_ctx);
-
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string actual_hex(64, '0');
-  for (int i = 0; i < 32; ++i) {
-    actual_hex[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
-    actual_hex[i * 2 + 1] = kHex[digest[i] & 0x0F];
-  }
+  const std::string actual_hex = sha.final_hex();
 
   if (actual_hex != to_lower_ascii(req.expected_sha256) || !Update.end(true)) {
     Update.abort();
@@ -317,6 +314,7 @@ void on_mqtt_message(char* raw_topic, uint8_t* raw_payload, unsigned int length)
   else if (kind == CommandKind::OTA) handle_ota_command(payload, command_id);
 }
 
+/** Connects to Mosquitto TLS 8883 with exponential backoff and LWT OFFLINE/ONLINE status (SDD §3). */
 void ensure_mqtt_connected(uint64_t now_ms) {
   if (!nvs::is_provisioned(g_secrets) || WiFi.status() != WL_CONNECTED) return;
   if (g_mqtt.connected()) {

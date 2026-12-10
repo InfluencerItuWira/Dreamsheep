@@ -5,6 +5,11 @@ import DashboardFilterTabs from "../components/dashboard/DashboardFilterTabs";
 import ExpandableSensorCard from "../components/dashboard/ExpandableSensorCard";
 import ActuatorStatusSection from "../components/dashboard/ActuatorStatusSection";
 
+/**
+ * Halaman Dashboard utama (SRS §4 & §5).
+ * Menampilkan ringkasan kondisi kandang (`HeroSummaryCard`), pengalih tampilan sensor
+ * (`Agregasi`, `Node 1`, `Node 2`) beserta grafik 24 jam, dan status aktuator otomatis.
+ */
 export default function DashboardPage({ snapshot }) {
   const [activeFilter, setActiveFilter] = useState("all");
   // Set of expanded sensor keys — supports expanding 1 or more cards smoothly like the 8 Figma states
@@ -38,10 +43,10 @@ export default function DashboardPage({ snapshot }) {
     <main className="mx-auto w-full max-w-[480px] min-w-0 space-y-5 overflow-x-hidden px-4 pb-28 pt-5 md:max-w-2xl lg:max-w-6xl lg:px-6 lg:pb-10 lg:pt-6">
       <HeroSummaryCard
         desktop
-        temperature={snapshot?.aggregated?.temperature ?? 26.4}
-        humidity={snapshot?.aggregated?.humidity ?? 65}
-        ammonia={snapshot?.aggregated?.ammonia ?? 7.5}
-        barnStatus={snapshot?.barnStatus ?? "Normal"}
+        temperature={snapshot?.aggregated?.temperature ?? null}
+        humidity={snapshot?.aggregated?.humidity ?? null}
+        ammonia={snapshot?.aggregated?.ammonia ?? null}
+        barnStatus={snapshot?.barnStatus ?? "Belum Ada Data"}
       />
 
       <DashboardFilterTabs activeFilter={activeFilter} onChangeFilter={setActiveFilter} />
@@ -51,8 +56,8 @@ export default function DashboardPage({ snapshot }) {
         <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-[#E5EBF1]">
           {[
             { id: "aggregated", label: "Agregasi" },
-            { id: "node1", label: "Node 1 (Timur)" },
-            { id: "node2", label: "Node 2 (Barat)" },
+            { id: "node1", label: "Node 1" },
+            { id: "node2", label: "Node 2" },
           ].map((n) => (
             <button
               key={n.id}

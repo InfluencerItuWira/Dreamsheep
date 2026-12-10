@@ -1,8 +1,8 @@
 # SRS DREAMSHEEP — Spesifikasi Kebutuhan Sistem IoT & Aplikasi
 
-- **Versi:** 1.1
-- **Tanggal:** 4 Desember 2026
-- **Status:** Rilis Produksi
+- **Versi:** 1.2
+- **Tanggal:** 10 Desember 2026
+- **Status:** Rilis Produksi (Modified Waterfall Rev 2)
 - **Bahasa:** Indonesia
 
 ## 1. Arsitektur Target Sistem
@@ -58,7 +58,7 @@ Status kipas berasal dari telemetry ESP32 dan hanya ditampilkan sebagai status o
 
 ## 5. Sensor dan THI
 
-Sensor NH₃: DFRobot Fermion MEMS `SEN0567`, rentang operasional `0–300 ppm`. UI menyebut hasilnya **indikator NH₃**, bukan pengukuran ppm terkalibrasi.
+Sensor NH₃: DFRobot Fermion MEMS `SEN0567`, rentang operasional `0–300 ppm` (konversi kalibrasi lapangan: `ADC_11db`, rata-rata 10 sampel, warmup 30 detik, kurva `Rs = 47*(3.3-V)/V`, `R0 = 216.8`, `ppm = (Rs/R0)^-3.56 - 1`). UI menyebut hasilnya **indikator NH₃**, bukan pengukuran ppm terkalibrasi.
 
 Rumus seluruh lapisan:
 
@@ -114,7 +114,7 @@ Device baru berstatus `PROVISIONING`, memakai fallback, dan kontrol PWA tersembu
 
 ## 8. Status device dan recovery
 
-Connection status: `CONNECTING`, `ONLINE` (≤120 detik), `STALE` (>120–300 detik), `OFFLINE` (>300 detik). Readiness status terpisah: `PROVISIONING`, `READY`, `UPDATING`.
+Connection status perangkat IoT: `CONNECTING`, `ONLINE` (umur telemetri ≤120 detik), `STALE` (>120–300 detik), `OFFLINE` (>300 detik atau belum ada data). Readiness status terpisah: `PROVISIONING`, `READY`, `UPDATING`. PWA memisahkan status koneksi internet browser pengguna (`navigator.onLine`, ditampilkan sebagai banner offline browser) dari badge status perangkat ESP32 di atas.
 
 Jika server/deployment gagal, Master tetap memakai rule base valid terakhir, otomasi lokal tetap berjalan, dan telemetry dibuffer. PWA menampilkan snapshot terakhir berstatus stale/degraded. Perintah lama tidak dijalankan setelah reconnect.
 
@@ -141,3 +141,11 @@ OTA v1 hanya ESP32 Master. Admin memilih satu device `ONLINE`, `READY`, sehat, t
 - User tidak dapat melewati RLS, assignment, fault, atau emergency-stop.
 - OTA hash gagal atau boot gagal tidak menghilangkan firmware valid sebelumnya.
 - Retry dan recovery rutin tidak meminta tindakan Admin.
+
+## 12. Riwayat Revisi (Modified Waterfall)
+
+| Versi | Tanggal | Fase SDLC | Ringkasan Perubahan & Keterlacakan |
+|---|---|---|---|
+| `v1.0` | 2026-12-04 | Requirements & Baseline Lock | Baseline awal arsitektur produksi ESP32 → MQTT TLS → Bridge Worker → Supabase → PWA. |
+| `v1.1` | 2026-12-07 | Verification & Feedback | Sinkronisasi kontrak `thresholds_config`, alert role-based WAHA, dan pengamanan RLS. |
+| `v1.2` | 2026-12-10 | Field Integration & Maintenance | Penyesuaian hardware uji coba lapangan (relay active-LOW, I2C Node `GPIO 18/19`, kalibrasi `SEN0567` `Rs/R0` + warmup 30s, *co-activation* kipas+pompa tanpa interlock), pemisahan status internet browser vs ESP32 di PWA, dan kompatibilitas kompilasi ESP32 Core 4.0. |
