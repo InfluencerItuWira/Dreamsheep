@@ -101,7 +101,7 @@ test("createSupabaseBridgeApi syncs alert open, cooldown, and recovery", async (
         return { ok: true, status: 200, text: async () => JSON.stringify([{ id: "master-01", farm_id: "farm-1" }]) };
       }
       if (url.includes("/rest/v1/farm_members?")) {
-        return { ok: true, status: 200, text: async () => JSON.stringify([{ user_id: "farmer-1" }]) };
+        return { ok: true, status: 200, text: async () => JSON.stringify([{ user_id: "farmer-1" }, { user_id: "farmer-2" }]) };
       }
       if (url.includes("/rest/v1/profiles?")) {
         return {
@@ -110,6 +110,7 @@ test("createSupabaseBridgeApi syncs alert open, cooldown, and recovery", async (
           text: async () => JSON.stringify([
             { id: "admin-1", username: "admin", role: "admin", whatsapp_number: "6281111111111", receive_wa_alerts: true },
             { id: "farmer-1", username: "fahmi", role: "farmer", whatsapp_number: "6282222222222", receive_wa_alerts: true },
+            { id: "farmer-2", username: "anomalindra", role: "farmer", whatsapp_number: "081111111111", receive_wa_alerts: true },
           ]),
         };
       }
@@ -131,7 +132,7 @@ test("createSupabaseBridgeApi syncs alert open, cooldown, and recovery", async (
   });
   assert.equal(opened.action, "OPENED");
   assert.equal(opened.category, "barn");
-  assert.deepEqual(opened.waRecipients.map((r) => r.username), ["fahmi"]);
+  assert.deepEqual(opened.waRecipients.map((r) => r.username), ["admin", "fahmi"]);
 
   const sysAlert = await api.syncAlertCondition({
     deviceId: "master-01",
@@ -171,7 +172,7 @@ test("createSupabaseBridgeApi syncs alert open, cooldown, and recovery", async (
   });
   assert.equal(recovered.action, "RECOVERED");
   assert.equal(recovered.category, "barn");
-  assert.deepEqual(recovered.waRecipients.map((r) => r.username), ["fahmi"]);
+  assert.deepEqual(recovered.waRecipients.map((r) => r.username), ["admin", "fahmi"]);
 
   const cooldownBlocked = await api.syncAlertCondition({
     deviceId: "master-01",

@@ -1,4 +1,4 @@
-import { alertCategoryForType } from "./alerts.mjs";
+import { alertCategoryForType, normalizeWhatsAppChatId } from "./alerts.mjs";
 
 /** Menormalisasi status pompa menjadi boolean untuk kolom `public.telemetry.pump_state`. */
 export function normalizePumpBoolean(raw) {
@@ -176,15 +176,23 @@ export function createSupabaseBridgeApi({ url, serviceRoleKey, fetchImpl = fetch
       const eligible = (profiles || []).filter((p) => p.role === "admin" || memberIds.has(p.id));
       let waPool = eligible;
       if (category === "barn") {
-        waPool = eligible.filter((p) => p.role === "farmer" && memberIds.has(p.id));
+        waPool = eligible.filter((p) => p.role === "admin" || (p.role === "farmer" && memberIds.has(p.id)));
       } else if (category === "system") {
         waPool = eligible.filter((p) => p.role === "admin");
       }
+      const seenChatIds = new Set();
+      const waRecipients = [];
+      for (const p of waPool) {
+        if (p.receive_wa_alerts !== true || typeof p.whatsapp_number !== "string") continue;
+        const trimmed = p.whatsapp_number.trim();
+        const chatId = normalizeWhatsAppChatId(trimmed);
+        if (!chatId || seenChatIds.has(chatId)) continue;
+        seenChatIds.add(chatId);
+        waRecipients.push({ id: p.id, username: p.username, whatsapp_number: trimmed });
+      }
       return {
         inAppUserIds: eligible.map((p) => p.id),
-        waRecipients: waPool
-          .filter((p) => p.receive_wa_alerts === true && typeof p.whatsapp_number === "string" && p.whatsapp_number.trim() !== "")
-          .map((p) => ({ id: p.id, username: p.username, whatsapp_number: p.whatsapp_number.trim() })),
+        waRecipients,
       };
     },
 
