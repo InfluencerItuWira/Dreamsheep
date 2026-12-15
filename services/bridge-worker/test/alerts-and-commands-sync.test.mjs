@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createSupabaseBridgeApi } from "../src/supabase.mjs";
-import { createWahaNotifier, evaluateTelemetryConditions, formatCommandFailedAlert, normalizeWhatsAppChatId } from "../src/alerts.mjs";
+import { createWahaNotifier, evaluateTelemetryConditions, formatCommandFailedAlert, normalizeWhatsAppChatId, runDeviceOfflineCheck } from "../src/alerts.mjs";
 import { createWorker } from "../src/worker.mjs";
 
 test("evaluateTelemetryConditions detects THI critical, temp, humidity, ammonia, and faults", () => {
@@ -219,4 +219,54 @@ test("worker invokes onCommandUpdate and onTelemetryPersisted without blocking s
   );
   assert.deepEqual(updates, ["SENT", "APPLIED"]);
   await worker.close();
+});
+
+test("runDeviceOfflineCheck opens DEVICE_OFFLINE and notifies admin WA after 5m silence, then recovers", async () => {
+  let now = Date.parse("2026-12-15T06:10:00Z");
+  let deviceRow = { id: "master-01", connection: "ONLINE", last_seen_at: "2026-12-15T06:00:00Z" }; // 10m old
+  const connectionUpdates = [];
+  const alertSyncCalls = [];
+  const waSent = [];
+  let openState = false;
+
+  const bridgeApi = {
+    async listDevices() { return [deviceRow]; },
+    async updateDeviceConnection(id, conn) {
+      connectionUpdates.push({ id, conn });
+      deviceRow = { ...deviceRow, connection: conn };
+    },
+    async syncAlertCondition(params) {
+      alertSyncCalls.push(params);
+      if (params.active && !openState) {
+        openState = true;
+        return { action: "OPENED", category: "system", waRecipients: [{ username: "admin", whatsapp_number: "62811" }] };
+      }
+      if (!params.active && openState) {
+        openState = false;
+        return { action: "RECOVERED", category: "system", waRecipients: [{ username: "admin", whatsapp_number: "62811" }] };
+      }
+      return { action: "NONE" };
+    },
+  };
+  const waha = {
+    async notify(recipients, text) {
+      waSent.push({ recipients, text });
+      return { sent: recipients.length, failed: 0 };
+    },
+  };
+
+  const resOffline = await runDeviceOfflineCheck({ bridgeApi, waha, nowFn: () => now, logger: { log: () => {} } });
+  assert.deepEqual(resOffline, [{ deviceId: "master-01", state: "OFFLINE", action: "OPENED" }]);
+  assert.deepEqual(connectionUpdates, [{ id: "master-01", conn: "OFFLINE" }]);
+  assert.equal(alertSyncCalls[0].alertType, "DEVICE_OFFLINE");
+  assert.equal(alertSyncCalls[0].category, "system");
+  assert.equal(waSent.length, 1);
+  assert.match(waSent[0].text, /PERANGKAT OFFLINE/);
+
+  // Telemetry resumes -> recovers and sends recovery WA
+  deviceRow = { id: "master-01", connection: "ONLINE", last_seen_at: "2026-12-15T06:09:40Z" };
+  const resOnline = await runDeviceOfflineCheck({ bridgeApi, waha, nowFn: () => now, logger: { log: () => {} } });
+  assert.deepEqual(resOnline, [{ deviceId: "master-01", state: "ONLINE", action: "RECOVERED" }]);
+  assert.equal(waSent.length, 2);
+  assert.match(waSent[1].text, /SISTEM NORMAL KEMBALI/);
 });

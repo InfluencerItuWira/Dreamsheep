@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createWorker } from "./worker.mjs";
 import { createSupabaseBridgeApi, createSupabaseHistoryWriter, createSupabasePersistence } from "./supabase.mjs";
-import { createWahaNotifier, evaluateTelemetryConditions, formatCommandFailedAlert } from "./alerts.mjs";
+import { createWahaNotifier, evaluateTelemetryConditions, formatCommandFailedAlert, runDeviceOfflineCheck } from "./alerts.mjs";
 import { createFirebaseAuthClient, createFirebaseHistorySync, createFirebaseToMqttBridge } from "./firebase-bridge.mjs";
 import { startHealthServer } from "./health.mjs";
 
@@ -172,6 +172,23 @@ await pollCommands();
 const pollTimer = setInterval(pollCommands, 2000);
 pollTimer.unref?.();
 
+let checkingOffline = false;
+async function pollDeviceOffline() {
+  if (checkingOffline) return;
+  checkingOffline = true;
+  try {
+    await runDeviceOfflineCheck({ bridgeApi, waha });
+  } catch (err) {
+    console.error(`Offline watchdog error: ${err.message}`);
+  } finally {
+    checkingOffline = false;
+  }
+}
+
+await pollDeviceOffline();
+const offlineTimer = setInterval(pollDeviceOffline, 60_000);
+offlineTimer.unref?.();
+
 console.log("DreamSheep Bridge Worker aktif");
 
 let stopping = false;
@@ -180,6 +197,7 @@ async function shutdown(signal) {
   stopping = true;
   console.log(`Shutdown: ${signal}`);
   clearInterval(pollTimer);
+  clearInterval(offlineTimer);
   firebaseHistory?.stop();
   firebaseBridge?.stop();
   waha.close();

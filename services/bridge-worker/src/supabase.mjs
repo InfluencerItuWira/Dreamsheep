@@ -84,6 +84,19 @@ export function createSupabaseBridgeApi({ url, serviceRoleKey, fetchImpl = fetch
   }
 
   return {
+    async listDevices() {
+      const rows = await request("devices?select=id,connection,last_seen_at");
+      return Array.isArray(rows) ? rows : [];
+    },
+
+    async updateDeviceConnection(deviceId, connection) {
+      await request(`devices?id=eq.${encodeURIComponent(deviceId)}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: { connection },
+      });
+    },
+
     async updateDeviceSeen(deviceId, recordedAt) {
       await request(`devices?id=eq.${encodeURIComponent(deviceId)}`, {
         method: "PATCH",

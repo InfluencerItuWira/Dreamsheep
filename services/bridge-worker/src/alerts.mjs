@@ -82,6 +82,107 @@ export function formatCommandFailedAlert(command, nowIso = new Date().toISOStrin
   };
 }
 
+/** Formats device offline & recovery alert strings for DB/PWA and WhatsApp. */
+export function formatDeviceOfflineAlert({ deviceId, lastSeenAt, offlineForMin = 5, nowIso = new Date().toISOString() }) {
+  return {
+    title: "Perangkat Offline",
+    message: `DreamSheep (${deviceId}): Tidak ada telemetri masuk selama ${offlineForMin} menit terakhir.`,
+    waText: formatSystemWaMessage({
+      heading: "PERANGKAT OFFLINE",
+      deviceId,
+      detailLines: [
+        `*Status:* Tidak mengirim data selama >= ${offlineForMin} menit`,
+        `*Terakhir Aktif:* ${lastSeenAt ? formatWibTimestamp(lastSeenAt) : "-"}`,
+      ],
+      hint: "Periksa catu daya ESP32 Master, koneksi Wi-Fi kandang, atau Firebase RTDB.",
+      timestamp: nowIso,
+    }),
+    recoveryWaText: formatRecoveryWaMessage({
+      category: "system",
+      heading: "Perangkat kembali online",
+      deviceId,
+      detailLine: "Telemetri aktif diterima",
+      timestamp: nowIso,
+    }),
+  };
+}
+
+/**
+ * Evaluates registered devices for >5m telemetry silence, updates `devices.connection`,
+ * and dispatches `DEVICE_OFFLINE` open/recovery alerts to admin WhatsApp recipients.
+ */
+export async function runDeviceOfflineCheck({
+  bridgeApi,
+  waha,
+  offlineThresholdMs = 300_000,
+  staleThresholdMs = 120_000,
+  nowFn = Date.now,
+  logger = console,
+}) {
+  const devices = await bridgeApi.listDevices();
+  const nowMs = nowFn();
+  const nowIso = new Date(nowMs).toISOString();
+  const results = [];
+
+  for (const device of devices) {
+    if (!device?.id || !device?.last_seen_at) continue;
+    const lastSeenMs = Date.parse(device.last_seen_at);
+    if (!Number.isFinite(lastSeenMs)) continue;
+
+    const ageMs = nowMs - lastSeenMs;
+    const offlineForMin = Math.max(1, Math.floor(ageMs / 60_000));
+    const formatted = formatDeviceOfflineAlert({
+      deviceId: device.id,
+      lastSeenAt: device.last_seen_at,
+      offlineForMin,
+      nowIso,
+    });
+
+    if (ageMs > offlineThresholdMs) {
+      if (device.connection !== "OFFLINE") {
+        await bridgeApi.updateDeviceConnection(device.id, "OFFLINE");
+      }
+      const alertResult = await bridgeApi.syncAlertCondition({
+        deviceId: device.id,
+        alertType: "DEVICE_OFFLINE",
+        category: "system",
+        active: true,
+        severity: "CRITICAL",
+        title: formatted.title,
+        message: formatted.message,
+        cooldownMin: 15,
+        nowIso,
+      });
+      if (alertResult.action === "OPENED") {
+        const delivery = await waha.notify(alertResult.waRecipients, formatted.waText);
+        logger.log(`WAHA alert: type=DEVICE_OFFLINE action=OPENED category=${alertResult.category} sent=${delivery.sent} failed=${delivery.failed}`);
+      }
+      results.push({ deviceId: device.id, state: "OFFLINE", action: alertResult.action });
+    } else {
+      if (ageMs > staleThresholdMs && device.connection === "ONLINE") {
+        await bridgeApi.updateDeviceConnection(device.id, "STALE");
+      }
+      const alertResult = await bridgeApi.syncAlertCondition({
+        deviceId: device.id,
+        alertType: "DEVICE_OFFLINE",
+        category: "system",
+        active: false,
+        severity: "CRITICAL",
+        title: formatted.title,
+        message: formatted.message,
+        cooldownMin: 15,
+        nowIso,
+      });
+      if (alertResult.action === "RECOVERED") {
+        const delivery = await waha.notify(alertResult.waRecipients, formatted.recoveryWaText);
+        logger.log(`WAHA alert: type=DEVICE_OFFLINE action=RECOVERED category=${alertResult.category} sent=${delivery.sent} failed=${delivery.failed}`);
+      }
+      results.push({ deviceId: device.id, state: ageMs > staleThresholdMs ? "STALE" : "ONLINE", action: alertResult.action });
+    }
+  }
+  return results;
+}
+
 /** Evaluates telemetry payload against safety thresholds and returns alert conditions. */
 export function evaluateTelemetryConditions(message, thresholds = {}) {
   const deviceId = message.device_id;
