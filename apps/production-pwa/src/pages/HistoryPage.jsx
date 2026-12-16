@@ -11,6 +11,7 @@ export default function HistoryPage() {
   const [paramFilter, setParamFilter] = useState("thi");
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   useEffect(() => {
     setPage(1);
@@ -54,21 +55,35 @@ export default function HistoryPage() {
   // Tabel menampilkan terbaru di atas, grafik harus terlama (kiri) → terbaru (kanan).
   const chartData = [...rows].reverse();
 
-  const handleExportCsv = () => {
-    const header = "Waktu,Node,Suhu(C),Kelembapan(%),THI,Amonia(ppm),Kipas,Pompa\n";
-    const body = rows
-      .map(
-        (r) =>
-          `${r.time},${r.nodeLabel},${r.temperature},${r.humidity},${r.thi},${r.ammonia},${r.fanOn ? "ON" : "OFF"},${r.pumpOn ? "ON" : "OFF"}`
-      )
-      .join("\n");
-    const blob = new Blob([header + body], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `dreamsheep-riwayat-${nodeFilter}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportCsv = async () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      let exportRows = rows;
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        try {
+          exportRows = await monitoringService.getHistory({ node: nodeFilter, unlimited: true });
+        } catch {
+          exportRows = rows;
+        }
+      }
+      const header = "Waktu,Node,Suhu(C),Kelembapan(%),THI,Amonia(ppm),Kipas,Pompa\n";
+      const body = exportRows
+        .map(
+          (r) =>
+            `${r.time},${r.nodeLabel},${r.temperature},${r.humidity},${r.thi},${r.ammonia},${r.fanOn ? "ON" : "OFF"},${r.pumpOn ? "ON" : "OFF"}`
+        )
+        .join("\n");
+      const blob = new Blob([header + body], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `dreamsheep-riwayat-${nodeFilter}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -81,10 +96,11 @@ export default function HistoryPage() {
         <button
           type="button"
           onClick={handleExportCsv}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#23436B] hover:bg-[#193354] text-white text-xs font-semibold transition cursor-pointer"
+          disabled={exportingCsv}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#23436B] hover:bg-[#193354] disabled:opacity-60 text-white text-xs font-semibold transition cursor-pointer"
         >
           <Download size={14} />
-          <span>CSV</span>
+          <span>{exportingCsv ? "Mengunduh..." : "CSV"}</span>
         </button>
       </div>
 

@@ -281,16 +281,34 @@ export function createSupabaseDreamsheepServices() {
       };
     },
     getCachedSnapshot() { return cached; },
-    async getHistory({ node = "all" } = {}) {
-      const { data, error } = await client
-        .from("telemetry")
-        .select("*")
-        .eq("device_id", "master-01")
-        .eq("payload->>source", "firebase-history")
-        .order("recorded_at", { ascending: false })
-        .limit(500);
-      if (error) throw error;
-      return (data || []).map((row, id) => {
+    async getHistory({ node = "all", unlimited = false } = {}) {
+      const baseQuery = () =>
+        client
+          .from("telemetry")
+          .select("*")
+          .eq("device_id", "master-01")
+          .eq("payload->>source", "firebase-history")
+          .order("recorded_at", { ascending: false });
+
+      let rawRows = [];
+      if (!unlimited) {
+        const { data, error } = await baseQuery().limit(500);
+        if (error) throw error;
+        rawRows = data || [];
+      } else {
+        const batchSize = 1000;
+        let from = 0;
+        while (true) {
+          const { data, error } = await baseQuery().range(from, from + batchSize - 1);
+          if (error) throw error;
+          const batch = data || [];
+          rawRows.push(...batch);
+          if (batch.length < batchSize) break;
+          from += batchSize;
+        }
+      }
+
+      return rawRows.map((row, id) => {
         const nodeData = node === "node1" || node === "node2" ? row.payload?.nodes?.[node] : null;
         return {
           id,

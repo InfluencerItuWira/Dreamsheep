@@ -19,7 +19,8 @@ test("evaluateTelemetryConditions detects THI critical, temp, humidity, ammonia,
   assert.equal(byType.THI_CRITICAL.message.includes("*"), false);
   assert.match(byType.THI_CRITICAL.waText, /\*PERINGATAN KANDANG — THI KRITIS\*/);
   assert.match(byType.THI_CRITICAL.waText, /WIB/);
-  assert.match(byType.THI_CRITICAL.recoveryWaText, /\*KONDISI KANDANG NORMAL KEMBALI\*/);
+  assert.match(byType.THI_CRITICAL.recoveryWaText, /\*KANDANG KEMBALI NORMAL\*/);
+  assert.doesNotMatch(byType.THI_CRITICAL.recoveryWaText, /\n\n\n/);
   assert.equal(byType.TEMP_HIGH.active, true);
   assert.equal(byType.TEMP_HIGH.category, "barn");
   assert.equal(byType.HUMIDITY_HIGH.active, true);
@@ -269,5 +270,5 @@ test("runDeviceOfflineCheck opens DEVICE_OFFLINE and notifies admin WA after 5m 
   const resOnline = await runDeviceOfflineCheck({ bridgeApi, waha, nowFn: () => now, logger: { log: () => {} } });
   assert.deepEqual(resOnline, [{ deviceId: "master-01", state: "ONLINE", action: "RECOVERED" }]);
   assert.equal(waSent.length, 2);
-  assert.match(waSent[1].text, /SISTEM NORMAL KEMBALI/);
+  assert.match(waSent[1].text, /\*SISTEM KEMBALI NORMAL\*/);
 });

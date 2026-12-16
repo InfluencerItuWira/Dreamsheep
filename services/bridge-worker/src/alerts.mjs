@@ -215,11 +215,12 @@ export function evaluateTelemetryConditions(message, thresholds = {}) {
         hint: "Pastikan kipas kandang aktif dan cek ventilasi kandang.",
         timestamp,
       }),
+      // Contoh untuk THI_CRITICAL:
       recoveryWaText: formatRecoveryWaMessage({
         category: "barn",
-        heading: "THI kembali normal",
+        metricLine: `*Indeks THI:* *${p.thi}* _(normal < 80)_`,
+        contextLine,
         deviceId,
-        detailLine: `THI ${p.thi}`,
         timestamp,
       }),
     });

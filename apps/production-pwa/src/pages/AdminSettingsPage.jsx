@@ -15,7 +15,6 @@ import UserAvatar from "../components/common/UserAvatar";
 
 const TABS = [
   { id: "users", label: "Pengguna & WA", icon: Users },
-  { id: "logs", label: "Audit Log", icon: FileClock },
 ];
 
 export default function AdminSettingsPage({ currentUser, onBack }) {
@@ -54,12 +53,8 @@ export default function AdminSettingsPage({ currentUser, onBack }) {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [u, l] = await Promise.all([
-        adminSettingsService.getUsers(),
-        adminSettingsService.getAuditLogs(),
-      ]);
+      const u = await adminSettingsService.getUsers();
       setUsers(u);
-      setLogs(l);
     } catch (err) {
       flashMessage(err.message || "Gagal memuat pengaturan.");
     } finally {
@@ -156,28 +151,30 @@ export default function AdminSettingsPage({ currentUser, onBack }) {
         </div>
       )}
 
-      {/* Sub-navigation pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-        {TABS.map((t) => {
-          const Icon = t.icon;
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
-                active
-                  ? "bg-[#0F233D] text-white"
-                  : "bg-white text-[#5E6D7E] border border-[#E5EBF1]"
-              }`}
-            >
-              <Icon size={13} />
-              <span>{t.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* Sub-navigation pills (disembunyikan jika hanya 1 tab aktif) */}
+      {TABS.length > 1 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                  active
+                    ? "bg-[#0F233D] text-white"
+                    : "bg-white text-[#5E6D7E] border border-[#E5EBF1]"
+                }`}
+              >
+                <Icon size={13} />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* TAB 1: AMBANG BATAS (KF-05) */}
       {activeTab === "thresholds" && thresholds && (
