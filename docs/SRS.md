@@ -1,15 +1,20 @@
 # SRS DREAMSHEEP — Spesifikasi Kebutuhan Sistem IoT & Aplikasi
 
-- **Versi:** 1.3
-- **Tanggal:** 10 Desember 2026
-- **Status:** Rilis Produksi (Modified Waterfall Rev 3)
+- **Versi:** 1.4
+- **Tanggal:** 11 Desember 2026
+- **Status:** Rilis Produksi (Modified Waterfall Rev 4)
 - **Bahasa:** Indonesia
 
 ## 1. Arsitektur Target Sistem
 
 ```text
+Jalur Utama (MQTT/TLS):
 ESP32 Node → ESP-NOW → ESP32 Master → MQTT/TLS → Mosquitto
 → Bridge Worker → Supabase → PWA Vercel
+
+Jalur Kompatibilitas Lapangan (Firebase RTDB, Opsional):
+- Realtime: ESP32 Lapangan → Firebase RTDB (/Master, /Nodes) → Bridge Worker → Mosquitto MQTT → Bridge Worker → Supabase + WAHA → PWA
+- Historis: ESP32 Lapangan → Firebase RTDB (/History) → Bridge Worker History Sync → Supabase (firebase-history, tanpa alert WAHA) → PWA Riwayat & Grafik 24 Jam
 ```
 
 Supabase menjadi *single source of truth* produksi untuk autentikasi, telemetri, status perangkat, konfigurasi ambang batas, audit log, dan penyimpanan objek.
@@ -75,7 +80,7 @@ THI = 0.8 × T + (RH / 100) × (T − 14.4) + 46.4
 | `Bahaya` | `80 ≤ THI < 84` | `> 40 ppm` | Firmware (`THI_BATAS = 80`, `NH3_BAHAYA = 40`) & LWSI *Danger* |
 | `Darurat` | `≥ 84` | — | Literatur LWSI *Emergency* (LCI 1970; Thom 1959; Mader et al. 2006) |
 
-Saat `Status_Amonia = PEMANASAN`, nilai NH₃ diabaikan dalam evaluasi status. Pencatatan riwayat historis ditarik dari `/Dream-Sheep/History` Firebase (interval 10 menit + event `TRIGGER_AMONIA_TINGGI`), terpisah dari telemetri realtime dashboard (30 detik).
+Saat `Status_Amonia = PEMANASAN`, nilai NH₃ diabaikan dalam evaluasi status. Pencatatan riwayat historis ditarik dari `/Dream-Sheep/History` Firebase (interval 10 menit + event `TRIGGER_AMONIA_TINGGI`), terpisah dari telemetri realtime dashboard (30 detik). Halaman Riwayat Data menampilkan parameter lingkungan dan status aktuator (`Suhu`, `RH`, `THI`, `NH₃`, `Kipas`, dan `Pompa`) pada tabel (paginasi 10 baris/halaman) serta mendukung ekspor CSV.
 
 Master menghitung THI per Node. Dua Node valid dirata-ratakan; satu Node valid menghasilkan status `PARTIAL`; tidak ada Node valid menghasilkan `FAULT` dan kipas safe state ON. Data Node valid harus lengkap, finite, sequence valid, dan berumur maksimal 30 detik.
 
@@ -159,3 +164,4 @@ OTA v1 hanya ESP32 Master. Admin memilih satu device `ONLINE`, `READY`, sehat, t
 | `v1.1` | 2026-12-07 | Verification & Feedback | Sinkronisasi kontrak `thresholds_config`, alert role-based WAHA, dan pengamanan RLS. |
 | `v1.2` | 2026-12-10 | Field Integration & Maintenance | Penyesuaian hardware uji coba lapangan (relay active-LOW, I2C Node `GPIO 18/19`, kalibrasi `SEN0567` `Rs/R0` + warmup 30s, *co-activation* kipas+pompa tanpa interlock), pemisahan status internet browser vs ESP32 di PWA, dan kompatibilitas kompilasi ESP32 Core 4.0. |
 | `v1.3` | 2026-12-10 | Field Compatibility & Status Alignment | Pembaruan rumus & klasifikasi 4 tingkat status kandang berbasis firmware lapangan + LWSI (`Normal`, `Waspada`, `Bahaya`, `Darurat`) serta pemisahan sumber data Riwayat/grafik 24 jam ke Firebase History (10 menit + event) dari realtime 30 detik. |
+| `v1.4` | 2026-12-11 | Architecture & UI Documentation | Penambahan diagram arsitektur rute kompatibilitas Firebase RTDB (realtime & `/History`) serta dokumentasi kolom status `Pompa` pada tabel Riwayat Data PWA. |

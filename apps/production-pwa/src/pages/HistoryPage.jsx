@@ -11,6 +11,7 @@ export default function HistoryPage() {
   const [paramFilter, setParamFilter] = useState("thi");
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   useEffect(() => {
     setPage(1);
@@ -51,22 +52,38 @@ export default function HistoryPage() {
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * PAGE_SIZE;
   const paginatedRows = rows.slice(startIdx, startIdx + PAGE_SIZE);
+  // Tabel menampilkan terbaru di atas, grafik harus terlama (kiri) → terbaru (kanan).
+  const chartData = [...rows].reverse();
 
-  const handleExportCsv = () => {
-    const header = "Waktu,Node,Suhu(C),Kelembapan(%),THI,Amonia(ppm),Kipas,Pompa\n";
-    const body = rows
-      .map(
-        (r) =>
-          `${r.time},${r.nodeLabel},${r.temperature},${r.humidity},${r.thi},${r.ammonia},${r.fanOn ? "ON" : "OFF"},${r.pumpOn ? "ON" : "OFF"}`
-      )
-      .join("\n");
-    const blob = new Blob([header + body], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `dreamsheep-riwayat-${nodeFilter}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportCsv = async () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      let exportRows = rows;
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        try {
+          exportRows = await monitoringService.getHistory({ node: nodeFilter, unlimited: true });
+        } catch {
+          exportRows = rows;
+        }
+      }
+      const header = "Waktu,Node,Suhu(C),Kelembapan(%),THI,Amonia(ppm),Kipas,Pompa\n";
+      const body = exportRows
+        .map(
+          (r) =>
+            `${r.time},${r.nodeLabel},${r.temperature},${r.humidity},${r.thi},${r.ammonia},${r.fanOn ? "ON" : "OFF"},${r.pumpOn ? "ON" : "OFF"}`
+        )
+        .join("\n");
+      const blob = new Blob([header + body], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `dreamsheep-riwayat-${nodeFilter}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -79,10 +96,11 @@ export default function HistoryPage() {
         <button
           type="button"
           onClick={handleExportCsv}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#23436B] hover:bg-[#193354] text-white text-xs font-semibold transition cursor-pointer"
+          disabled={exportingCsv}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#23436B] hover:bg-[#193354] disabled:opacity-60 text-white text-xs font-semibold transition cursor-pointer"
         >
           <Download size={14} />
-          <span>CSV</span>
+          <span>{exportingCsv ? "Mengunduh..." : "CSV"}</span>
         </button>
       </div>
 
@@ -137,7 +155,7 @@ export default function HistoryPage() {
         <p className="text-xs font-bold text-[#101D2E] mb-3">Grafik Historis</p>
         <div className="h-44 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={rows} margin={{ top: 6, right: 8, left: -24, bottom: 0 }}>
+            <LineChart data={chartData} margin={{ top: 6, right: 8, left: -24, bottom: 0 }}>
               <XAxis dataKey="time" tick={{ fontSize: 10, fill: "#8B99A8" }} axisLine={false} tickLine={false} />
               <YAxis tick={{ fontSize: 10, fill: "#8B99A8" }} axisLine={false} tickLine={false} />
               <Tooltip
@@ -152,7 +170,9 @@ export default function HistoryPage() {
                 dataKey={paramFilter}
                 stroke="#23436B"
                 strokeWidth={2.4}
-                dot={{ r: 3.5, fill: "#FFFFFF", stroke: "#23436B", strokeWidth: 2 }}
+                connectNulls
+                dot={false}
+                activeDot={{ r: 4, fill: "#FFFFFF", stroke: "#23436B", strokeWidth: 2 }}
               />
             </LineChart>
           </ResponsiveContainer>
@@ -171,12 +191,13 @@ export default function HistoryPage() {
                 <th className="px-3.5 py-2.5 font-semibold">THI</th>
                 <th className="px-3.5 py-2.5 font-semibold">NH3</th>
                 <th className="px-3.5 py-2.5 font-semibold">Kipas</th>
+                <th className="px-3.5 py-2.5 font-semibold">Pompa</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0F4F8]">
               {paginatedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-3.5 py-6 text-center text-xs text-[#8B99A8]">
+                  <td colSpan={7} className="px-3.5 py-6 text-center text-xs text-[#8B99A8]">
                     Belum ada data riwayat.
                   </td>
                 </tr>
@@ -197,6 +218,17 @@ export default function HistoryPage() {
                         }`}
                       >
                         {r.fanOn ? "ON" : "OFF"}
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          r.pumpOn
+                            ? "bg-[#E7F8EF] text-[#15803D]"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {r.pumpOn ? "ON" : "OFF"}
                       </span>
                     </td>
                   </tr>

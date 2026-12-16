@@ -1,4 +1,4 @@
-import { alertCategoryForType } from "./alerts.mjs";
+import { alertCategoryForType, normalizeWhatsAppChatId } from "./alerts.mjs";
 
 /** Menormalisasi status pompa menjadi boolean untuk kolom `public.telemetry.pump_state`. */
 export function normalizePumpBoolean(raw) {
@@ -57,7 +57,7 @@ export function createSupabaseHistoryWriter({ url, serviceRoleKey, fetchImpl = f
   };
 }
 
-const DEFAULT_THRESHOLDS = { thi_fan_on: 75, thi_fan_off: 72, ammonia_pump_on: 25, alert_cooldown_min: 15 };
+const DEFAULT_THRESHOLDS = { thi_fan_on: 75, thi_fan_off: 72, ammonia_pump_on: 25, alert_cooldown_min: 60 };
 
 /** Creates Supabase REST helper for devices, commands, thresholds, alerts, and notifications. */
 export function createSupabaseBridgeApi({ url, serviceRoleKey, fetchImpl = fetch }) {
@@ -84,6 +84,19 @@ export function createSupabaseBridgeApi({ url, serviceRoleKey, fetchImpl = fetch
   }
 
   return {
+    async listDevices() {
+      const rows = await request("devices?select=id,connection,last_seen_at");
+      return Array.isArray(rows) ? rows : [];
+    },
+
+    async updateDeviceConnection(deviceId, connection) {
+      await request(`devices?id=eq.${encodeURIComponent(deviceId)}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: { connection },
+      });
+    },
+
     async updateDeviceSeen(deviceId, recordedAt) {
       await request(`devices?id=eq.${encodeURIComponent(deviceId)}`, {
         method: "PATCH",
@@ -163,25 +176,37 @@ export function createSupabaseBridgeApi({ url, serviceRoleKey, fetchImpl = fetch
       const eligible = (profiles || []).filter((p) => p.role === "admin" || memberIds.has(p.id));
       let waPool = eligible;
       if (category === "barn") {
-        waPool = eligible.filter((p) => p.role === "farmer" && memberIds.has(p.id));
+        waPool = eligible.filter((p) => p.role === "admin" || (p.role === "farmer" && memberIds.has(p.id)));
       } else if (category === "system") {
         waPool = eligible.filter((p) => p.role === "admin");
       }
+      const seenChatIds = new Set();
+      const waRecipients = [];
+      for (const p of waPool) {
+        if (p.receive_wa_alerts !== true || typeof p.whatsapp_number !== "string") continue;
+        const trimmed = p.whatsapp_number.trim();
+        const chatId = normalizeWhatsAppChatId(trimmed);
+        if (!chatId || seenChatIds.has(chatId)) continue;
+        seenChatIds.add(chatId);
+        waRecipients.push({ id: p.id, username: p.username, whatsapp_number: trimmed });
+      }
       return {
         inAppUserIds: eligible.map((p) => p.id),
-        waRecipients: waPool
-          .filter((p) => p.receive_wa_alerts === true && typeof p.whatsapp_number === "string" && p.whatsapp_number.trim() !== "")
-          .map((p) => ({ id: p.id, username: p.username, whatsapp_number: p.whatsapp_number.trim() })),
+        waRecipients,
       };
     },
-
-    async syncAlertCondition({ deviceId, alertType, category, active, severity, title, message, cooldownMin = 15, bypassCooldown = false, nowIso = new Date().toISOString() }) {
+// fungsi async trigger notifikasi
+    async syncAlertCondition({ deviceId, alertType, category, active, severity, title, message, cooldownMin = 60, bypassCooldown = false, nowIso = new Date().toISOString() }) {
       const resolvedCategory = category || alertCategoryForType(alertType);
+      const nowMs = Date.parse(nowIso);
+      const intervalMs = Math.max(1, Number(cooldownMin || 60)) * 60_000;
+
       const openRows = await request(
         `alerts?device_id=eq.${encodeURIComponent(deviceId)}&alert_type=eq.${encodeURIComponent(alertType)}&state=eq.OPEN&order=opened_at.desc&limit=1`,
       );
       const openAlert = openRows?.[0] || null;
 
+      // 1. Kembali normal -> kirim sekali saja saat transisi OPEN -> RECOVERED
       if (!active) {
         if (!openAlert) return { action: "NONE" };
         const updated = await request(`alerts?id=eq.${encodeURIComponent(openAlert.id)}`, {
@@ -193,22 +218,38 @@ export function createSupabaseBridgeApi({ url, serviceRoleKey, fetchImpl = fetch
         return { action: "RECOVERED", category: resolvedCategory, alert: updated?.[0] || openAlert, waRecipients: targets.waRecipients };
       }
 
-      if (openAlert && !bypassCooldown) return { action: "ALREADY_OPEN", alert: openAlert };
+      // 2. Masih dalam kondisi darurat (OPEN) -> ulangi hanya jika >= 1 jam belum membaik
+      if (openAlert && !bypassCooldown) {
+        const lastNotifiedMs = Date.parse(openAlert.last_notified_at || openAlert.opened_at);
+        if (Number.isFinite(lastNotifiedMs) && nowMs - lastNotifiedMs < intervalMs) {
+          return { action: "ALREADY_OPEN", alert: openAlert };
+        }
+        const updated = await request(`alerts?id=eq.${encodeURIComponent(openAlert.id)}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: { last_notified_at: nowIso, message },
+        });
+        const targets = await this.getAlertTargets(deviceId, resolvedCategory);
+        return { action: "REMINDED", category: resolvedCategory, alert: updated?.[0] || openAlert, waRecipients: targets.waRecipients, title, body: message };
+      }
 
+      // 3. Cegah flapping (normal sebentar lalu darurat lagi dalam < 1 jam)
       if (!bypassCooldown && cooldownMin > 0) {
         const latestRows = await request(
           `alerts?device_id=eq.${encodeURIComponent(deviceId)}&alert_type=eq.${encodeURIComponent(alertType)}&order=opened_at.desc&limit=1`,
         );
         const latest = latestRows?.[0];
-        if (latest && Date.parse(latest.opened_at) > Date.parse(nowIso) - cooldownMin * 60_000) {
+        const lastSentMs = Date.parse(latest?.last_notified_at || latest?.opened_at || "");
+        if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < intervalMs) {
           return { action: "COOLDOWN", alert: latest };
         }
       }
 
+      // 4. Kondisi darurat baru -> buka alert + catat last_notified_at
       const inserted = await request("alerts", {
         method: "POST",
         headers: { Prefer: "return=representation" },
-        body: { device_id: deviceId, alert_type: alertType, severity, message, state: "OPEN", opened_at: nowIso },
+        body: { device_id: deviceId, alert_type: alertType, severity, message, state: "OPEN", opened_at: nowIso, last_notified_at: nowIso },
       });
       const alert = inserted?.[0] || null;
       const targets = await this.getAlertTargets(deviceId, resolvedCategory);

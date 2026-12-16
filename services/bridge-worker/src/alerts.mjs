@@ -21,18 +21,20 @@ export function formatWibTimestamp(isoOrDate = new Date()) {
   return `${formatted.replace(".", ":")} WIB`;
 }
 
-function formatBarnWaMessage({ severity, heading, deviceId, metricLine, contextLine, hint, timestamp }) {
-  const icon = severity === "CRITICAL" ? "🚨" : "⚠️";
-  const prefix = severity === "CRITICAL" ? "PERINGATAN KANDANG" : "WASPADA KANDANG";
+function formatBarnWaMessage({ severity, heading, deviceId, metricLine, contextLine, hint, timestamp, isReminder = false }) {
+  const icon = isReminder ? "⏳" : (severity === "CRITICAL" ? "🚨" : "⚠️");
+  const prefix = isReminder ? "PENGINGAT 1 JAM" : "PERINGATAN KANDANG";
+  const note = isReminder
+    ? `Kondisi belum membaik selama 1 jam terakhir. ${hint || ""}`.trim()
+    : hint;
   const lines = [
     `${icon} *${prefix} — ${heading}*`,
     "",
-    `• *Perangkat:* ${deviceId}`,
-    `• ${metricLine}`,
+    metricLine,
   ];
-  if (contextLine) lines.push(`• *Kondisi:* ${contextLine}`);
-  lines.push(`• *Waktu:* ${formatWibTimestamp(timestamp)}`);
-  if (hint) lines.push("", `_Saran: ${hint}_`);
+  if (contextLine) lines.push(contextLine);
+  if (note) lines.push("", `_${note}_`);
+  lines.push(`_${formatWibTimestamp(timestamp)} · ${deviceId}_`);
   return lines.join("\n");
 }
 
@@ -48,15 +50,14 @@ function formatSystemWaMessage({ heading, deviceId, detailLines, hint, timestamp
   return lines.join("\n");
 }
 
-function formatRecoveryWaMessage({ category, heading, deviceId, detailLine, timestamp }) {
-  const banner = category === "barn" ? "KONDISI KANDANG NORMAL KEMBALI" : "SISTEM NORMAL KEMBALI";
-  return [
-    `✅ *${banner}*`,
-    "",
-    `• *Perangkat:* ${deviceId}`,
-    `• *Status:* ${heading} (${detailLine})`,
-    `• *Waktu:* ${formatWibTimestamp(timestamp)}`,
-  ].join("\n");
+function formatRecoveryWaMessage({ category, metricLine, contextLine, heading, detailLine, deviceId, timestamp }) {
+  const banner = category === "barn" ? "KANDANG KEMBALI NORMAL" : "SISTEM KEMBALI NORMAL";
+  const primaryLine = metricLine || (heading && detailLine ? `*${heading}:* ${detailLine}` : (heading || detailLine || ""));
+  const lines = [`✅ *${banner}*`, ""];
+  if (primaryLine) lines.push(primaryLine);
+  if (contextLine) lines.push(contextLine);
+  lines.push("", `_Kondisi sudah kembali aman._`, `_${formatWibTimestamp(timestamp)} · ${deviceId}_`);
+  return lines.join("\n");
 }
 
 /** Formats command failure alert strings for both DB/PWA (plain) and WhatsApp (rich). */
@@ -80,6 +81,107 @@ export function formatCommandFailedAlert(command, nowIso = new Date().toISOStrin
       timestamp: nowIso,
     }),
   };
+}
+
+/** Formats device offline & recovery alert strings for DB/PWA and WhatsApp. */
+export function formatDeviceOfflineAlert({ deviceId, lastSeenAt, offlineForMin = 5, nowIso = new Date().toISOString() }) {
+  return {
+    title: "Perangkat Offline",
+    message: `DreamSheep (${deviceId}): Tidak ada telemetri masuk selama ${offlineForMin} menit terakhir.`,
+    waText: formatSystemWaMessage({
+      heading: "PERANGKAT OFFLINE",
+      deviceId,
+      detailLines: [
+        `*Status:* Tidak mengirim data selama >= ${offlineForMin} menit`,
+        `*Terakhir Aktif:* ${lastSeenAt ? formatWibTimestamp(lastSeenAt) : "-"}`,
+      ],
+      hint: "Periksa catu daya ESP32 Master, koneksi Wi-Fi kandang, atau Firebase RTDB.",
+      timestamp: nowIso,
+    }),
+    recoveryWaText: formatRecoveryWaMessage({
+      category: "system",
+      heading: "Perangkat kembali online",
+      deviceId,
+      detailLine: "Telemetri aktif diterima",
+      timestamp: nowIso,
+    }),
+  };
+}
+
+/**
+ * Evaluates registered devices for >5m telemetry silence, updates `devices.connection`,
+ * and dispatches `DEVICE_OFFLINE` open/recovery alerts to admin WhatsApp recipients.
+ */
+export async function runDeviceOfflineCheck({
+  bridgeApi,
+  waha,
+  offlineThresholdMs = 300_000,
+  staleThresholdMs = 120_000,
+  nowFn = Date.now,
+  logger = console,
+}) {
+  const devices = await bridgeApi.listDevices();
+  const nowMs = nowFn();
+  const nowIso = new Date(nowMs).toISOString();
+  const results = [];
+
+  for (const device of devices) {
+    if (!device?.id || !device?.last_seen_at) continue;
+    const lastSeenMs = Date.parse(device.last_seen_at);
+    if (!Number.isFinite(lastSeenMs)) continue;
+
+    const ageMs = nowMs - lastSeenMs;
+    const offlineForMin = Math.max(1, Math.floor(ageMs / 60_000));
+    const formatted = formatDeviceOfflineAlert({
+      deviceId: device.id,
+      lastSeenAt: device.last_seen_at,
+      offlineForMin,
+      nowIso,
+    });
+
+    if (ageMs > offlineThresholdMs) {
+      if (device.connection !== "OFFLINE") {
+        await bridgeApi.updateDeviceConnection(device.id, "OFFLINE");
+      }
+      const alertResult = await bridgeApi.syncAlertCondition({
+        deviceId: device.id,
+        alertType: "DEVICE_OFFLINE",
+        category: "system",
+        active: true,
+        severity: "CRITICAL",
+        title: formatted.title,
+        message: formatted.message,
+        cooldownMin: 15,
+        nowIso,
+      });
+      if (alertResult.action === "OPENED") {
+        const delivery = await waha.notify(alertResult.waRecipients, formatted.waText);
+        logger.log(`WAHA alert: type=DEVICE_OFFLINE action=OPENED category=${alertResult.category} sent=${delivery.sent} failed=${delivery.failed}`);
+      }
+      results.push({ deviceId: device.id, state: "OFFLINE", action: alertResult.action });
+    } else {
+      if (ageMs > staleThresholdMs && device.connection === "ONLINE") {
+        await bridgeApi.updateDeviceConnection(device.id, "STALE");
+      }
+      const alertResult = await bridgeApi.syncAlertCondition({
+        deviceId: device.id,
+        alertType: "DEVICE_OFFLINE",
+        category: "system",
+        active: false,
+        severity: "CRITICAL",
+        title: formatted.title,
+        message: formatted.message,
+        cooldownMin: 15,
+        nowIso,
+      });
+      if (alertResult.action === "RECOVERED") {
+        const delivery = await waha.notify(alertResult.waRecipients, formatted.recoveryWaText);
+        logger.log(`WAHA alert: type=DEVICE_OFFLINE action=RECOVERED category=${alertResult.category} sent=${delivery.sent} failed=${delivery.failed}`);
+      }
+      results.push({ deviceId: device.id, state: ageMs > staleThresholdMs ? "STALE" : "ONLINE", action: alertResult.action });
+    }
+  }
+  return results;
 }
 
 /** Evaluates telemetry payload against safety thresholds and returns alert conditions. */
@@ -113,11 +215,12 @@ export function evaluateTelemetryConditions(message, thresholds = {}) {
         hint: "Pastikan kipas kandang aktif dan cek ventilasi kandang.",
         timestamp,
       }),
+      // Contoh untuk THI_CRITICAL:
       recoveryWaText: formatRecoveryWaMessage({
         category: "barn",
-        heading: "THI kembali normal",
+        metricLine: `*Indeks THI:* *${p.thi}* _(normal < 80)_`,
+        contextLine,
         deviceId,
-        detailLine: `THI ${p.thi}`,
         timestamp,
       }),
     });

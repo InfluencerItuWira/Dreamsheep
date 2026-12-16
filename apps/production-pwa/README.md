@@ -4,10 +4,10 @@ Frontend Progressive Web App (PWA) untuk pemantauan kandang domba berbasis React
 
 ## Fitur Utama
 
-- **Dashboard Pemantauan Real-Time:** Status sensor suhu & kelembapan per node (`Node 1` & `Node 2`), grafik tren historis, serta status aktuator kipas & pompa yang berjalan otomatis oleh ESP32 Master.
-- **Histori & Notifikasi:** Tabel data historis dengan paginasi 10 baris per halaman serta riwayat peringatan suhu kritis.
+- **Dashboard Pemantauan Real-Time:** Status kandang 4 tingkat (`Normal`, `Waspada`, `Bahaya`, `Darurat`), pembacaan suhu & kelembapan per node (`Node 1` & `Node 2`), indikator NH₃, grafik tren 24 jam dari sinkronisasi riwayat, serta status aktuator kipas & pompa yang berjalan otomatis oleh ESP32 Master.
+- **Histori & Notifikasi:** Tabel data historis dengan paginasi 10 baris per halaman (kolom `Waktu`, `Suhu`, `RH`, `THI`, `NH3`, `Kipas`, dan `Pompa`), ekspor CSV, serta riwayat notifikasi/peringatan kandang dan sistem.
 - **Manajemen Profil & Avatar:** Mendukung pembaruan nama tampilan, unggah avatar foto terkompresi (sinkron lintas perangkat via Supabase Storage bucket `avatars`), serta normalisasi login menggunakan username atau email (`T309`).
-- **Panel Admin & RBAC:** Pengaturan ambang batas suhu (`TEMP_LOW`, `TEMP_HIGH`), status kesehatan bridge/device, dan manajemen rilis OTA khusus peran `admin`.
+- **Panel Admin & RBAC:** Pengaturan ambang batas THI & amonia (`thi_fan_on`, `thi_fan_off`, `ammonia_pump_on`, durasi semprot, cooldown pompa, dan cooldown alert), status kesehatan bridge/device, manajemen user & WhatsApp alert, audit log, dan manajemen rilis OTA khusus peran `admin`.
 - **Dukungan Offline PWA:** Caching aset via Workbox serta snapshot pembacaan terakhir saat koneksi tidak stabil.
 
 ## Menjalankan Secara Lokal

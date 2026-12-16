@@ -62,8 +62,21 @@ FIREBASE_API_KEY=server-only-firebase-web-api-key
 FIREBASE_ROOT_PATH=/Dream-Sheep
 FIREBASE_DEVICE_ID=master-01
 FIREBASE_POLL_INTERVAL_MS=30000
+FIREBASE_MAX_INITIAL_STALE_MS=300000
 FIREBASE_HISTORY_ENABLED=true
 FIREBASE_HISTORY_POLL_INTERVAL_MS=60000
 ```
 
-Realtime polling defaults to 30 seconds (`FIREBASE_POLL_INTERVAL_MS`), while bounded `/History` synchronization defaults to 60 seconds (`FIREBASE_HISTORY_POLL_INTERVAL_MS`) and writes directly to Supabase with `payload.source = "firebase-history"` without triggering MQTT/WAHA alerts. Never expose `SUPABASE_SERVICE_ROLE_KEY` or Firebase credentials to frontend or commit `.env`.
+Data flow for the two Firebase paths:
+
+```text
+1. Realtime: /Dream-Sheep/Master + /Nodes (poll 30s)
+   -> MQTT telemetry envelope (payload.source = "firebase-rtdb")
+   -> Worker ingest, SQLite spool, last_seen_at, alert evaluation & WAHA
+
+2. History: /Dream-Sheep/History (poll 60s, initial backfill 1000 / incremental 20)
+   -> Direct Supabase upsert (payload.source = "firebase-history")
+   -> Deterministic message_id deduplication (no MQTT ingest / no WAHA alerts)
+```
+
+Realtime polling defaults to 30 seconds (`FIREBASE_POLL_INTERVAL_MS`, with an optional initial stale guard via `FIREBASE_MAX_INITIAL_STALE_MS=300000`), while bounded `/History` synchronization defaults to 60 seconds (`FIREBASE_HISTORY_POLL_INTERVAL_MS`). Both adapters authenticate via Firebase Anonymous Auth with automatic token refresh, and `GET /health` exposes `firebaseBridge` and `firebaseHistory` status objects. Never expose `SUPABASE_SERVICE_ROLE_KEY` or Firebase credentials to frontend or commit `.env`.

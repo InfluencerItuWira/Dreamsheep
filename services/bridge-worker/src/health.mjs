@@ -3,7 +3,7 @@ import http from "node:http";
 export function startHealthServer({ port = 8080, host = "127.0.0.1", commandToken = "", getStatus = () => ({ ok: true }), getCommand = null }) {
   const server = http.createServer(async (request, response) => {
     const suppliedToken = request.headers.authorization?.replace(/^Bearer\s+/i, "");
-    const commandAuthorized = !commandToken || suppliedToken === commandToken;
+    const commandAuthorized = Boolean(commandToken) && suppliedToken === commandToken;
     if (request.method === "GET" && request.url === "/health") {
       const status = getStatus();
       response.writeHead(status.ok ? 200 : 503, { "content-type": "application/json" });

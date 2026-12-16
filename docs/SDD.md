@@ -1,12 +1,19 @@
 # SDD DREAMSHEEP — Rancangan Arsitektur Sistem IoT & Aplikasi
 
-> **Dokumen status:** Rancangan Produksi v1.4, 10 Desember 2026 (Modified Waterfall Rev 4).
+> **Dokumen status:** Rancangan Produksi v1.5, 11 Desember 2026 (Modified Waterfall Rev 5).
 
 ## 1. Arsitektur Sistem
 
 ```text
+Jalur Utama (MQTT/TLS):
 ESP32 Node → ESP-NOW → ESP32 Master → MQTT/TLS → Mosquitto (Oracle VM)
 → Bridge Worker → Supabase → PWA (Vercel)
+
+Jalur Kompatibilitas Lapangan (Firebase RTDB, Opsional):
+- Realtime: ESP32 Lapangan → Firebase RTDB (/Master, /Nodes)
+  → Bridge Worker (30s poll) → Mosquitto MQTT → Bridge Worker Ingest → Supabase + WAHA → PWA
+- Historis: ESP32 Lapangan → Firebase RTDB (/History)
+  → Bridge Worker History Sync (60s poll, tanpa alert WAHA) → Supabase (payload.source = firebase-history) → PWA Riwayat & Grafik 24 Jam
 ```
 
 Supabase adalah *single source of truth* untuk aplikasi web dan pencatatan histori, sedangkan otomasi keselamatan kandang berjalan sepenuhnya secara lokal pada ESP32 Master.
@@ -16,7 +23,7 @@ Supabase adalah *single source of truth* untuk aplikasi web dan pencatatan histo
 - **ESP32 Node:** baca SHT31 (`SDA=GPIO 18`, `SCL=GPIO 19`, auto-scan `0x44`/`0x45`), validasi dasar, sequence, kirim data ke Master melalui ESP-NOW (interval 3 detik, `WIFI_IF_STA`).
 - **ESP32 Master:** agregasi Node, hitung THI, baca sensor amonia (`SEN0567`, `GPIO 34`, `ADC_11db`, 10x averaging, warmup 30 detik, kurva `Rs/R0`), otomasi kipas/pompa (*co-activation* NH₃, relay active-LOW `GPIO 27/26`), emergency-stop, fallback threshold, penyimpanan NVS/LittleFS, Wi-Fi non-blocking channel-lock, MQTT over TLS.
 - **Mosquitto:** broker MQTT TLS, ACL per device, persistence, LWT, antrean pendek.
-- **Bridge Worker:** validasi, deduplikasi, persistence Supabase, command lifecycle, ACK, offline detection, alert, WhatsApp retry via WAHA, OTA orchestration, audit, health endpoint, serta adapter opsional **Firebase RTDB → MQTT** (`firebase-bridge.mjs`) untuk perangkat lapangan yang masih mengirim snapshot ke Firebase RTDB (`/Dream-Sheep/Master` & `/Dream-Sheep/Nodes` tanpa membaca `/History`).
+- **Bridge Worker:** validasi, deduplikasi, persistence Supabase, command lifecycle, ACK, offline detection, alert, WhatsApp retry via WAHA, OTA orchestration, audit, health endpoint, serta adapter opsional Firebase RTDB (`firebase-bridge.mjs`) untuk perangkat lapangan: `createFirebaseToMqttBridge` membaca `/Dream-Sheep/Master` & `/Dream-Sheep/Nodes` tiap `30` detik ke MQTT, dan `createFirebaseHistorySync` membaca `/Dream-Sheep/History` tiap `60` detik langsung ke Supabase `telemetry` (tanpa alert WAHA maupun mengubah `last_seen_at`).
 - **Supabase:** Auth, PostgreSQL, RLS, Realtime, Storage (`firmware-bins` & `avatars`), telemetry, command, audit.
 - **PWA:** visualisasi real-time, histori, notifikasi, profil, dan panel Admin; tidak terhubung langsung ke MQTT dan tidak menjalankan otomasi keselamatan.
 
@@ -134,3 +141,4 @@ Supabase RLS membatasi akses berdasarkan role (`admin`/`farmer`) dan assignment 
 | `v1.2` | 2026-12-10 | Field Alignment & Maintenance | Penyelarasan wiring & kalibrasi hardware lapangan, penghapusan pump interlock (diganti *co-activation*), pemisahan badge status ESP32 vs offline browser di PWA, dan verifikasi SHA-256 C++17 murni untuk ESP32 Core 4.0. |
 | `v1.3` | 2026-12-10 | Field Compatibility Integration | Penambahan adapter opsional Firebase RTDB → MQTT di `bridge-worker` (`firebase-bridge.mjs`), normalisasi boolean `pump_state` ke Supabase, serta ekstraksi data per-node (`Node 1` & `Node 2`) di PWA tanpa menyentuh perangkat ESP32 di lapangan. |
 | `v1.4` | 2026-12-10 | History Sync & Status Refinement | Pemisahan sinkronisasi Firebase `/History` (`createFirebaseHistorySync` + `createSupabaseHistoryWriter`, tanpa melewati alert MQTT) untuk Riwayat & grafik 24 jam, interval realtime 30 detik, serta status kandang 4 tingkat selaras firmware + LWSI. |
+| `v1.5` | 2026-12-11 | Architecture & Documentation Alignment | Penyelarasan dokumentasi arsitektur dua rute Firebase RTDB (realtime `/Master`+`/Nodes` via MQTT dan `/History` langsung ke Supabase) serta penambahan kolom status `Pompa` pada tabel Riwayat Data PWA. |
