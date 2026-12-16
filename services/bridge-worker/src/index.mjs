@@ -18,7 +18,7 @@ const waha = createWahaNotifier({
 async function handleTelemetryPersisted(message) {
   await bridgeApi.updateDeviceSeen(message.device_id, message.timestamp);
   const thresholds = await bridgeApi.getThresholds();
-  const cooldownMin = Number(thresholds.alert_cooldown_min ?? 15);
+  const cooldownMin = Number(thresholds.alert_cooldown_min ?? 60);
   const conditions = evaluateTelemetryConditions(message, thresholds);
   for (const cond of conditions) {
     const result = await bridgeApi.syncAlertCondition({
@@ -35,6 +35,9 @@ async function handleTelemetryPersisted(message) {
     if (result.action === "OPENED") {
       const delivery = await waha.notify(result.waRecipients, cond.waText || result.body);
       console.log(`WAHA alert: type=${cond.alertType} action=OPENED category=${result.category} sent=${delivery.sent} failed=${delivery.failed}`);
+    } else if (result.action === "REMINDED") {
+      const delivery = await waha.notify(result.waRecipients, cond.reminderWaText || cond.waText || result.body);
+      console.log(`WAHA alert: type=${cond.alertType} action=REMINDED category=${result.category} sent=${delivery.sent} failed=${delivery.failed}`);
     } else if (result.action === "RECOVERED" && cond.recoveryWaText) {
       const delivery = await waha.notify(result.waRecipients, cond.recoveryWaText);
       console.log(`WAHA alert: type=${cond.alertType} action=RECOVERED category=${result.category} sent=${delivery.sent} failed=${delivery.failed}`);

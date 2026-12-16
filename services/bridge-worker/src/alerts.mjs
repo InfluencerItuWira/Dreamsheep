@@ -21,18 +21,20 @@ export function formatWibTimestamp(isoOrDate = new Date()) {
   return `${formatted.replace(".", ":")} WIB`;
 }
 
-function formatBarnWaMessage({ severity, heading, deviceId, metricLine, contextLine, hint, timestamp }) {
-  const icon = severity === "CRITICAL" ? "🚨" : "⚠️";
-  const prefix = severity === "CRITICAL" ? "PERINGATAN KANDANG" : "WASPADA KANDANG";
+function formatBarnWaMessage({ severity, heading, deviceId, metricLine, contextLine, hint, timestamp, isReminder = false }) {
+  const icon = isReminder ? "⏳" : (severity === "CRITICAL" ? "🚨" : "⚠️");
+  const prefix = isReminder ? "PENGINGAT 1 JAM" : "PERINGATAN KANDANG";
+  const note = isReminder
+    ? `Kondisi belum membaik selama 1 jam terakhir. ${hint || ""}`.trim()
+    : hint;
   const lines = [
     `${icon} *${prefix} — ${heading}*`,
     "",
-    `• *Perangkat:* ${deviceId}`,
-    `• ${metricLine}`,
+    metricLine,
   ];
-  if (contextLine) lines.push(`• *Kondisi:* ${contextLine}`);
-  lines.push(`• *Waktu:* ${formatWibTimestamp(timestamp)}`);
-  if (hint) lines.push("", `_Saran: ${hint}_`);
+  if (contextLine) lines.push(contextLine);
+  if (note) lines.push("", `_${note}_`);
+  lines.push(`_${formatWibTimestamp(timestamp)} · ${deviceId}_`);
   return lines.join("\n");
 }
 
@@ -48,15 +50,16 @@ function formatSystemWaMessage({ heading, deviceId, detailLines, hint, timestamp
   return lines.join("\n");
 }
 
-function formatRecoveryWaMessage({ category, heading, deviceId, detailLine, timestamp }) {
-  const banner = category === "barn" ? "KONDISI KANDANG NORMAL KEMBALI" : "SISTEM NORMAL KEMBALI";
-  return [
+function formatRecoveryWaMessage({ category, metricLine, contextLine, deviceId, timestamp }) {
+  const banner = category === "barn" ? "KANDANG KEMBALI NORMAL" : "SISTEM KEMBALI NORMAL";
+  const lines = [
     `✅ *${banner}*`,
     "",
-    `• *Perangkat:* ${deviceId}`,
-    `• *Status:* ${heading} (${detailLine})`,
-    `• *Waktu:* ${formatWibTimestamp(timestamp)}`,
-  ].join("\n");
+    metricLine,
+  ];
+  if (contextLine) lines.push(contextLine);
+  lines.push("", `_Kondisi sudah kembali aman._`, `_${formatWibTimestamp(timestamp)} · ${deviceId}_`);
+  return lines.join("\n");
 }
 
 /** Formats command failure alert strings for both DB/PWA (plain) and WhatsApp (rich). */
