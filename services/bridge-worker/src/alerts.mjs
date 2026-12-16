@@ -50,13 +50,11 @@ function formatSystemWaMessage({ heading, deviceId, detailLines, hint, timestamp
   return lines.join("\n");
 }
 
-function formatRecoveryWaMessage({ category, metricLine, contextLine, deviceId, timestamp }) {
+function formatRecoveryWaMessage({ category, metricLine, contextLine, heading, detailLine, deviceId, timestamp }) {
   const banner = category === "barn" ? "KANDANG KEMBALI NORMAL" : "SISTEM KEMBALI NORMAL";
-  const lines = [
-    `✅ *${banner}*`,
-    "",
-    metricLine,
-  ];
+  const primaryLine = metricLine || (heading && detailLine ? `*${heading}:* ${detailLine}` : (heading || detailLine || ""));
+  const lines = [`✅ *${banner}*`, ""];
+  if (primaryLine) lines.push(primaryLine);
   if (contextLine) lines.push(contextLine);
   lines.push("", `_Kondisi sudah kembali aman._`, `_${formatWibTimestamp(timestamp)} · ${deviceId}_`);
   return lines.join("\n");
